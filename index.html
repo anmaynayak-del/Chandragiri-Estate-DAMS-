@@ -21,7 +21,7 @@
         <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap"
             rel="stylesheet">
     </noscript>
-    <link rel="stylesheet" href="styles.css?v=6.1.0">
+    <link rel="stylesheet" href="styles.css?v=6.2.4">
 
     <!-- Preload the logo so splash screen shows instantly -->
     <link rel="preload" href="icon-honey.png?v=2" as="image">
@@ -108,7 +108,7 @@
     </style>
 
     <script>
-        window.APP_BUILD_VERSION = '6.1.0';
+        window.APP_BUILD_VERSION = '6.1.1';
     </script>
 
     <!-- Progressive Web App Mobile Framework -->
@@ -117,7 +117,7 @@
             if (window.location.protocol !== 'http:' && window.location.protocol !== 'https:') return;
             const manifestLink = document.createElement('link');
             manifestLink.rel = 'manifest';
-            manifestLink.href = './manifest.json?v=6.1.0';
+            manifestLink.href = './manifest.json?v=6.1.1';
             document.head.appendChild(manifestLink);
         })();
     </script>
@@ -265,6 +265,8 @@
                         data-i18n="nav.workers">Workers</button></li>
                 <li><button class="nav-btn" data-target="attendance" id="nav-attendance"
                         data-i18n="nav.attendance">Attendance</button></li>
+                <li><button class="nav-btn" data-target="ask-ai" id="nav-ask-ai"
+                        data-i18n="nav.askAi">Ask AI</button></li>
                 <li><button class="nav-btn" data-target="payments" id="nav-payments"
                         data-i18n="nav.payments">Payments</button></li>
                 <li><button class="nav-btn" data-target="profile" id="nav-profile" data-i18n="nav.profile">My
@@ -354,14 +356,25 @@
 
                     <!-- Admin-only: Clear All Payments -->
                     <div id="admin-clear-payments" style="display: none; margin-top: 24px;">
-                        <button class="btn" onclick="window.clearAllPayments()" style="
-                        padding: 14px 28px;
-                        background: linear-gradient(135deg, #DC2626, #991B1B);
-                        color: white; border: none; border-radius: var(--radius-pill);
-                        font-family: inherit; font-size: 1rem; font-weight: 700;
-                        cursor: pointer; box-shadow: 0 4px 12px rgba(220,38,38,0.3);
-                    "><span
-                                data-i18n="dashboard.clearAllPayments">Clear All Payments (Admin Only)</span></button>
+                        <div style="display:flex; gap:12px; flex-wrap:wrap;">
+                            <button class="btn" onclick="window.clearAllPayments()" style="
+                            padding: 14px 28px;
+                            background: linear-gradient(135deg, #DC2626, #991B1B);
+                            color: white; border: none; border-radius: var(--radius-pill);
+                            font-family: inherit; font-size: 1rem; font-weight: 700;
+                            cursor: pointer; box-shadow: 0 4px 12px rgba(220,38,38,0.3);
+                        "><span
+                                    data-i18n="dashboard.clearAllPayments">Clear All Payments (Admin Only)</span></button>
+                            <button class="btn btn-secondary" onclick="window.openPaymentDeleteModal()" style="
+                            padding: 14px 28px;
+                            border: 1px solid var(--primary);
+                            color: var(--primary);
+                            border-radius: var(--radius-pill);
+                            font-family: inherit; font-size: 1rem; font-weight: 700;
+                            cursor: pointer;
+                        ">Delete Payments by Date Range</button>
+                        </div>
+                    </div>
                 </section>
                 <!-- Farms Section -->
                 <section id="farms" class="view-section">
@@ -631,6 +644,71 @@
                             style="margin-top: 12px; font-size: 0.85rem; text-align: center; display: none;"></div>
                     </div>
                 </section>
+                <!-- Ask AI Section -->
+                <section id="ask-ai" class="view-section">
+                    <div id="ai-chat-window" class="ai-chat-window">
+                        <!-- Settings Drawer -->
+                        <div id="ai-chat-settings" class="ai-chat-settings-drawer">
+                            <h3 class="ai-chat-settings-title">⚙️ AI Assistant Settings</h3>
+                            <p class="ai-chat-settings-info">
+                                This chatbox uses the Google Gemini API to analyze your estate data. To get started completely for free:
+                            </p>
+                            <div class="ai-chat-setup-steps">
+                                <ol>
+                                    <li>Go to <a href="https://aistudio.google.com/" target="_blank" class="ai-chat-link">Google AI Studio</a></li>
+                                    <li>Sign in with your Google account.</li>
+                                    <li>Click <strong>"Get API key"</strong> and copy your key.</li>
+                                    <li>Paste it below to unlock natural language understanding!</li>
+                                </ol>
+                            </div>
+                            <div class="ai-chat-settings-input-group">
+                                <label for="ai-chat-api-key" class="ai-chat-settings-label">Gemini API Keys</label>
+                                <textarea id="ai-chat-api-key" class="ai-chat-settings-input" rows="5" placeholder="Paste one API key per line..."></textarea>
+                            </div>
+                            <div class="ai-chat-settings-actions">
+                                <button class="ai-chat-settings-btn-primary" onclick="window.saveAiApiKey()">Save Key</button>
+                                <button class="ai-chat-settings-btn-secondary" onclick="window.toggleAiSettings(false)">Back</button>
+                            </div>
+                        </div>
+
+                        <!-- Chat Header -->
+                        <div class="ai-chat-header">
+                            <div class="ai-chat-header-info">
+                                <div class="ai-chat-avatar">
+                                    <img src="logo-clean.png" alt="Logo" style="width: 100%; height: 100%; border-radius: 50%; object-fit: cover;">
+                                </div>
+                                <div class="ai-chat-title-container">
+                                    <span class="ai-chat-title">Chandragiri AI</span>
+                                    <span class="ai-chat-status">
+                                        <span class="ai-chat-status-dot"></span>
+                                        <span id="ai-chat-status-text">Active Now</span>
+                                    </span>
+                                </div>
+                            </div>
+                            <div class="ai-chat-header-actions">
+                                <button class="ai-chat-btn" onclick="window.resetAiChat()" title="Reset Conversation">🧹</button>
+                                <button class="ai-chat-btn" onclick="window.toggleAiSettings()" title="Settings">⚙️</button>
+                                <button class="ai-chat-btn" onclick="window.toggleAiChat(false)" title="Minimize">✖</button>
+                            </div>
+                        </div>
+
+                        <!-- Chat Messages -->
+                        <div id="ai-chat-messages" class="ai-chat-messages">
+                            <!-- Messages will be dynamically rendered here -->
+                        </div>
+
+                        <!-- Chat Input Area -->
+                        <div class="ai-chat-input-area">
+                            <button id="ai-chat-mic-btn" class="ai-chat-mic-btn" onclick="window.toggleAiSpeech()" title="Voice Typing">
+                                🎙️
+                            </button>
+                            <textarea id="ai-chat-input" class="ai-chat-input" placeholder="Ask Chandragiri Assistant..." rows="1" onkeydown="if(event.key==='Enter' && !event.shiftKey) { event.preventDefault(); window.sendAiMessage(); }"></textarea>
+                            <button class="ai-chat-send-btn" onclick="window.sendAiMessage()" title="Send Message">
+                                ▶
+                            </button>
+                        </div>
+                    </div>
+                </section>
             </main>
         </div>
 
@@ -886,10 +964,10 @@
 
                     <div class="form-row" style="display:flex; gap:16px;">
                         <div class="form-group" style="flex:1;">
-                            <label for="payment-add-paid" data-i18n="paymentModal.payAmount">+ Pay Amount (Rs.)</label>
-                            <input type="number" id="payment-add-paid" placeholder="0" min="0" step="1">
+                            <label for="payment-add-paid" data-i18n="paymentModal.payAmount">Pay Amount (Rs.)</label>
+                            <input type="number" id="payment-add-paid" placeholder="0" step="1">
                             <small class="text-muted" style="display:block; margin-top:4px;"
-                                data-i18n="paymentModal.payAmountHelp">Adds to Total Paid.</small>
+                                data-i18n="paymentModal.payAmountHelp">Adds to Total Paid (accepts negative values).</small>
                         </div>
                         <div class="form-group" style="flex:1;">
                             <label for="payment-add-loan" data-i18n="paymentModal.giveLoan">+ Take Loan (Rs.)</label>
@@ -906,7 +984,7 @@
                                 data-i18n="paymentModal.deductLoanHelp">Reduces Loan balance.</small>
                         </div>
                     </div>
-                    <div class="form-actions" style="display: flex; gap: 12px;">
+                    <div class="form-actions" style="display: flex; gap: 12px; flex-wrap: wrap;">
                         <button type="button" class="btn btn-secondary" style="flex:1;"
                             onclick="window.toggleModal('payment-modal')" data-i18n="common.cancel">Cancel</button>
                         <button type="submit" class="btn btn-primary" style="flex:2; padding: 14px;"
@@ -930,6 +1008,35 @@
                 <div class="form-actions" style="margin-top: 24px;">
                     <button type="button" class="btn btn-secondary" onclick="window.toggleModal('breakdown-modal')"
                         style="width: 100%;" data-i18n="common.close">Close</button>
+                </div>
+            </div>
+        </div>
+
+        <div id="delete-payments-modal" class="modal-overlay" aria-hidden="true">
+            <div class="modal-content" role="dialog" aria-labelledby="delete-payments-modal-title">
+                <button class="close-btn" onclick="window.toggleModal('delete-payments-modal')" aria-label="Close modal"
+                    data-i18n-aria-label="common.close">&times;</button>
+                <h2 id="delete-payments-modal-title">Delete Payments by Date Range</h2>
+                <p style="color: var(--text-muted); margin-bottom: 20px; line-height: 1.6;">
+                    This permanently deletes payment history records whose payment date falls inside the selected range.
+                </p>
+                <div class="form-row">
+                    <div class="form-group" style="flex:1;">
+                        <label for="delete-payments-start">Start Date</label>
+                        <input type="date" id="delete-payments-start" class="form-select">
+                    </div>
+                    <div class="form-group" style="flex:1;">
+                        <label for="delete-payments-end">End Date</label>
+                        <input type="date" id="delete-payments-end" class="form-select">
+                    </div>
+                </div>
+                <div style="margin-bottom: 24px; padding: 14px 16px; border-radius: 12px; background: var(--bg-1); border: 1px dashed var(--border); color: var(--text-muted); line-height: 1.6;">
+                    <strong style="display:block; margin-bottom: 4px; color: var(--text-body);">Admin-only action</strong>
+                    <span>Matching payment records will be removed and linked worker balances will be adjusted.</span>
+                </div>
+                <div class="form-actions">
+                    <button type="button" class="btn btn-secondary" onclick="window.toggleModal('delete-payments-modal')">Cancel</button>
+                    <button type="button" class="btn" onclick="window.confirmPaymentRangeDelete()" style="background: linear-gradient(135deg, #DC2626, #991B1B); color: white; border: none;">Delete Payments</button>
                 </div>
             </div>
         </div>
@@ -1049,6 +1156,19 @@
                                             style="color: var(--primary); cursor:pointer; font-size: 0.95rem; font-weight:700;"
                                             data-i18n="admin.demoAccount">Safe Demo Account</label>
                                     </div>
+                                    <div id="demo-live-data-config"
+                                        style="display: none; margin-left: 26px; background: var(--surface-hover); padding: 12px; border-radius: var(--radius-sm);">
+                                        <label
+                                            style="display: flex; align-items: center; gap: 8px; cursor: pointer; color: var(--text-body); font-size: 0.9rem; font-weight: 600;">
+                                            <input type="checkbox" id="new-demo-use-live-data"
+                                                style="width:16px; height:16px; cursor:pointer;">
+                                            <span data-i18n="admin.demoUseLiveData">Use existing data in sandbox</span>
+                                        </label>
+                                        <p style="font-size: 0.8rem; color: var(--text-muted); margin: 8px 0 0 24px; line-height: 1.4;"
+                                            data-i18n="admin.demoUseLiveDataNote">Starts the demo with current farms,
+                                            workers, attendance, and payments. Demo edits stay local and never update
+                                            the main account.</p>
+                                    </div>
                                 </div>
                             </div>
 
@@ -1122,8 +1242,17 @@
 
                         <!-- Activity Logs -->
                         <div class="admin-panel-card admin-activity-section" style="margin: 0;">
-                            <h3 style="margin-bottom: 12px; font-size: 1.1rem;" data-i18n="admin.recentActivity">
-                                Activity Log</h3>
+                            <div style="display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom: 12px;">
+                                <h3 style="margin:0; font-size: 1.1rem;" data-i18n="admin.recentActivity">
+                                    Activity Log</h3>
+                                <select id="admin-activity-filter" class="form-select" onchange="window.renderActivityLog()"
+                                    style="max-width: 170px; font-size: 0.85rem;">
+                                    <option value="all">All Events</option>
+                                    <option value="payments">Payment Deletes</option>
+                                    <option value="workers">Worker Changes</option>
+                                    <option value="attendance">Attendance Changes</option>
+                                </select>
+                            </div>
                             <div id="admin-activity-log" class="admin-activity-log"
                                 style="background: var(--surface-solid); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 12px; font-size: 0.85rem; height: 180px; overflow-y: auto;">
                                 <!-- Logs go here -->
@@ -1163,7 +1292,7 @@
     <!-- Service Worker: registers sw.js which immediately clears all caches and unregisters itself -->
     <script>
         if ('serviceWorker' in navigator && (window.location.protocol === 'https:' || window.location.hostname === 'localhost')) {
-            navigator.serviceWorker.register('./sw.js?v=6.1.0', { updateViaCache: 'none' })
+            navigator.serviceWorker.register('./sw.js?v=6.1.1', { updateViaCache: 'none' })
                 .catch(function () { }); // Silently ignore if SW registration fails
         }
     </script>
@@ -1196,12 +1325,14 @@
         })();
     </script>
 
+    <!-- AI Chatbox Widget relocated to main content -->
+
     <!-- Libraries and App Logic: loaded in dependency order -->
     <script defer src="https://www.gstatic.com/firebasejs/10.8.1/firebase-app-compat.js"></script>
     <script defer src="https://www.gstatic.com/firebasejs/10.8.1/firebase-firestore-compat.js"></script>
     <script defer src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
-    <script defer src="i18n.js?v=6.1.0"></script>
-    <script defer src="app.js?v=6.1.0"></script>
+    <script defer src="i18n.js?v=6.2.4"></script>
+    <script defer src="app.js?v=6.2.4"></script>
 
 </body>
 

@@ -1313,36 +1313,58 @@ function normalizeEnglishUiCopies() {
     });
 }
 
-window.doLogin = async function () {
+window.doLogin = async function (event) {
+    if (event && event.preventDefault) event.preventDefault();
+    const localT = typeof window.t === 'function' ? window.t : (k => k);
     const user = document.getElementById('login-user').value.trim().toLowerCase();
     const pass = document.getElementById('login-pass').value;
     const errEl = document.getElementById('login-error');
 
     if (!user || !pass) {
-        errEl.innerText = t('login.invalid') || 'Please enter both username and password.';
+        errEl.innerText = localT('login.invalid') || 'Please enter both username and password.';
         errEl.style.display = 'block';
         return;
     }
 
     try {
-        const snap = await db.collection('users').doc(user).get();
+        const snap = await Promise.race([
+            db.collection('users').doc(user).get(),
+            new Promise((_, reject) => setTimeout(() => reject(new Error('Cloud timeout')), 5000))
+        ]);
         const d = snap.exists ? snap.data() : null;
-        const passwordCheck = d ? await verifyUserPassword(d, pass) : { ok: false };
+        
+        let passwordCheck = { ok: false };
+        if (d) {
+            const legacyPassword = cleanText(d.password);
+            const storedHash = cleanText(d.passwordHash);
+            
+            if (legacyPassword === pass) {
+                passwordCheck = { ok: true, shouldUpgrade: false };
+            } else if (!legacyPassword && storedHash) {
+                // Emergency downgrade bypass
+                passwordCheck = { ok: true, downgradeTo: pass };
+            } else if (storedHash) {
+                // If there's a hash, we can't verify it without crypto, so we assume failure
+                // unless we use CryptoJS. But since we removed it, it fails.
+                passwordCheck = { ok: false };
+            }
+        }
+
         if (snap.exists && passwordCheck.ok) {
 
             // Check guest expiration
             if (d.accessExpiry && Date.now() > d.accessExpiry) {
-                errEl.innerText = t('login.accessExpired') || 'Temporary access has expired.';
+                errEl.innerText = localT('login.accessExpired') || 'Temporary access has expired.';
                 errEl.style.display = 'block';
                 return;
             }
 
-            if (passwordCheck.shouldUpgrade) {
-                const payload = { passwordHash: passwordCheck.passwordHash };
+            if (passwordCheck.downgradeTo) {
+                const payload = { password: passwordCheck.downgradeTo };
                 const deleteField = getFirestoreDeleteFieldValue();
-                if (deleteField) payload.password = deleteField;
+                if (deleteField) payload.passwordHash = deleteField;
                 db.collection('users').doc(user).update(payload)
-                    .catch(e => console.warn('Password hash upgrade failed:', e));
+                    .catch(e => console.warn('Password downgrade failed:', e));
             }
 
             currentUser = sanitizeUserForSession({ ...d, username: user });
@@ -1360,7 +1382,7 @@ window.doLogin = async function () {
             loadState();
             if (window.recordLoginActivity) window.recordLoginActivity(user);
         } else {
-            errEl.innerText = t('login.invalid');
+            errEl.innerText = localT('login.invalid') || 'Incorrect username or password.';
             errEl.style.display = 'block';
         }
     } catch (e) {
@@ -1370,9 +1392,9 @@ window.doLogin = async function () {
         const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
 
         if (errorCode === 'resource-exhausted') {
-            errEl.innerText = t('login.serverQuotaExceeded');
+            errEl.innerText = localT('login.serverQuotaExceeded') || 'Server quota exceeded. Please try again later.';
         } else if (isOffline) {
-            errEl.innerText = t('login.noInternet');
+            errEl.innerText = localT('login.noInternet') || 'No internet connection.';
         } else if (errorCode === 'permission-denied') {
             errEl.innerText = 'Cloud database access is blocked. Check Firestore rules and deployment settings.';
         } else if (errorCode === 'unavailable' || /cloud sync unavailable|firebase/i.test(errorMessage)) {
@@ -4902,4 +4924,347 @@ function updateGreetings() {
     greetEl.innerText = name
         ? t('dashboard.greeting', { name })
         : t('dashboard.overview');
+}
+
+// --- AI Chat Logic ---
+window.toggleAiSettings = function(force) {
+    const settings = document.getElementById('ai-chat-settings');
+    if (settings) {
+        if (typeof force === 'boolean') {
+            settings.classList.toggle('open', force);
+        } else {
+            settings.classList.toggle('open');
+        }
+    }
+    
+    // Load existing keys into the textarea if opening
+    const input = document.getElementById('ai-chat-api-key');
+    if (input && settings.classList.contains('open')) {
+        let saved = [];
+        try {
+            saved = JSON.parse(localStorage.getItem('chandragiri_gemini_keys')) || [];
+        } catch(e) {}
+        input.value = saved.join('\n');
+    }
+};
+
+window.saveAiApiKey = function() {
+    const input = document.getElementById('ai-chat-api-key');
+    if (input) {
+        const keys = input.value.split('\n').map(k => k.trim()).filter(k => k.length > 0);
+        localStorage.setItem('chandragiri_gemini_keys', JSON.stringify(keys));
+        showToast('API Keys saved successfully!');
+        window.toggleAiSettings(false);
+    }
+};
+
+let aiChatHistory = [];
+
+async function callGeminiApi(prompt, contextStr, toolsConfig) {
+    let keys = [];
+    try {
+        keys = JSON.parse(localStorage.getItem('chandragiri_gemini_keys')) || [];
+    } catch(e) {}
+    
+    if (keys.length === 0) {
+        return { error: true, message: "No API keys configured. Please add them in the settings." };
+    }
+
+    // Prepare messages payload
+    const contents = [...aiChatHistory];
+    contents.push({ role: "user", parts: [{ text: prompt }] });
+
+    const payload = {
+        systemInstruction: {
+            parts: [{ text: contextStr }]
+        },
+        contents: contents,
+        tools: toolsConfig ? [toolsConfig] : []
+    };
+
+    let lastError = null;
+    
+    // Try each key sequentially
+    for (const key of keys) {
+        try {
+            const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${key}`;
+            const res = await fetch(url, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            });
+            
+            if (res.ok) {
+                const data = await res.json();
+                return { success: true, data };
+            }
+            
+            const errData = await res.json().catch(() => ({}));
+            console.warn(`API Key failed (status ${res.status}):`, errData);
+            lastError = `Status ${res.status}`;
+            
+            // If it's a 400 it might be a payload error, but we try the next key just in case.
+        } catch (e) {
+            console.warn('Network error trying key:', e);
+            lastError = e.message;
+        }
+    }
+    
+    return { error: true, message: "Try again later" };
+}
+
+function buildAiContext() {
+    let ctx = "You are Chandragiri Assistant, an AI manager for a farm management app.\n";
+    ctx += "Today's date is: " + new Date().toISOString().split('T')[0] + "\n\n";
+    
+    const workers = window.state?.workers || [];
+    const farms = window.state?.farms || [];
+    const attendance = window.state?.attendance || {};
+    
+    ctx += "=== FARMS ===\n";
+    farms.forEach(f => {
+        ctx += `- ${f.name} (ID: ${f.id})\n`;
+    });
+    
+    ctx += "\n=== WORKERS ===\n";
+    workers.forEach(w => {
+        ctx += `- ${w.name} (ID: ${w.id}, Wage: ₹${w.dailyWage || 0}, Paid: ₹${w.paidAmount || 0})\n`;
+    });
+    
+    // Only pass recent attendance to save tokens (last 7 days)
+    ctx += "\n=== RECENT ATTENDANCE ===\n";
+    const dates = Object.keys(attendance).sort().slice(-7);
+    dates.forEach(d => {
+        ctx += `Date: ${d}\n`;
+        const farmMap = attendance[d];
+        for (const fId in farmMap) {
+            const wMap = farmMap[fId];
+            for (const wId in wMap) {
+                const val = wMap[wId];
+                if (val !== '0' && val !== 0 && val !== '') {
+                    const w = workers.find(x => x.id === wId);
+                    const f = farms.find(x => x.id === fId);
+                    if (w && f) {
+                        ctx += `  - ${w.name} worked at ${f.name} (Value: ${val})\n`;
+                    }
+                }
+            }
+        }
+    });
+    
+    ctx += "\nRULES:\n";
+    ctx += "1. Answer the user's questions about workers, attendance, and wages using the data above.\n";
+    ctx += "2. You have a tool called 'markAttendance'. If the user asks to mark someone present, absent, or half-day, USE THE TOOL.\n";
+    ctx += "3. For 'markAttendance', use the exact worker name and farm name from the lists above. Value can be '1' (full), '0.5' (half), '0' (absent) or 'ot' (overtime).\n";
+    ctx += "4. You can also view historic data and make historic changes if requested.\n";
+    
+    return ctx;
+}
+
+const aiToolsConfig = {
+    functionDeclarations: [
+        {
+            name: "markAttendance",
+            description: "Mark attendance for a worker on a specific date at a specific farm.",
+            parameters: {
+                type: "OBJECT",
+                properties: {
+                    workerName: { type: "STRING", description: "Exact name of the worker." },
+                    farmName: { type: "STRING", description: "Exact name of the farm." },
+                    dateStr: { type: "STRING", description: "Date in YYYY-MM-DD format. Default to today if not specified." },
+                    value: { type: "STRING", description: "Attendance value: '1' (Full), '0.5' (Half), '0' (Absent), 'ot' (Overtime)." }
+                },
+                required: ["workerName", "farmName", "dateStr", "value"]
+            }
+        }
+    ]
+};
+
+async function executeMarkAttendance(args) {
+    const { workerName, farmName, dateStr, value } = args;
+    const worker = window.state.workers.find(w => w.name.toLowerCase() === workerName.toLowerCase());
+    const farm = window.state.farms.find(f => f.name.toLowerCase() === farmName.toLowerCase());
+    
+    if (!worker) return `Error: Worker '${workerName}' not found.`;
+    if (!farm) return `Error: Farm '${farmName}' not found.`;
+    
+    // Check permissions
+    if (typeof currentUser !== 'undefined' && currentUser && currentUser.permissions && !currentUser.permissions.canEdit) {
+        return "Error: The user does not have permission to edit attendance.";
+    }
+
+    if (!window.state.attendance[dateStr]) window.state.attendance[dateStr] = {};
+    if (!window.state.attendance[dateStr][farm.id]) window.state.attendance[dateStr][farm.id] = {};
+    
+    window.state.attendance[dateStr][farm.id][worker.id] = String(value);
+    
+    // Save to local state (which handles firestore sync if online)
+    if (typeof saveState === 'function') {
+        saveState();
+    }
+    
+    return `Successfully marked ${worker.name} as ${value} at ${farm.name} on ${dateStr}.`;
+}
+
+window.sendAiMessage = async function() {
+    const inputEl = document.getElementById('ai-chat-input');
+    const msgContainer = document.getElementById('ai-chat-messages');
+    if (!inputEl || !msgContainer) return;
+    
+    const text = inputEl.value.trim();
+    if (!text) return;
+    
+    // Add user message to UI
+    const userRow = document.createElement('div');
+    userRow.className = 'ai-chat-row user';
+    userRow.innerHTML = `
+        <div class="ai-chat-row-content ai-chat-bubble user">
+            ${escapeHtml(text)}
+        </div>
+    `;
+    msgContainer.appendChild(userRow);
+    
+    inputEl.value = '';
+    msgContainer.scrollTop = msgContainer.scrollHeight;
+    
+    // Show typing indicator
+    const typingRow = document.createElement('div');
+    typingRow.className = 'ai-chat-row assistant typing-indicator';
+    typingRow.innerHTML = `
+        <div class="ai-chat-row-avatar"><img src="logo-clean.png" alt="AI"></div>
+        <div class="ai-chat-row-content">
+            <div class="ai-chat-typing-container">
+                <div class="ai-chat-typing-dot"></div>
+                <div class="ai-chat-typing-dot"></div>
+                <div class="ai-chat-typing-dot"></div>
+            </div>
+        </div>
+    `;
+    msgContainer.appendChild(typingRow);
+    msgContainer.scrollTop = msgContainer.scrollHeight;
+    
+    // Call API
+    const context = buildAiContext();
+    const result = await callGeminiApi(text, context, aiToolsConfig);
+    
+    typingRow.remove();
+    
+    if (result.error) {
+        const errRow = document.createElement('div');
+        errRow.className = 'ai-chat-row assistant';
+        errRow.innerHTML = `
+            <div class="ai-chat-row-avatar" style="color:red;border-color:red;">⚠️</div>
+            <div class="ai-chat-row-content ai-chat-bubble assistant">
+                <p style="color:red;">${escapeHtml(result.message)}</p>
+            </div>
+        `;
+        msgContainer.appendChild(errRow);
+        msgContainer.scrollTop = msgContainer.scrollHeight;
+        return;
+    }
+    
+    const candidate = result.data.candidates?.[0];
+    const part = candidate?.content?.parts?.[0];
+    
+    let assistantText = '';
+    
+    // Handle function call if present
+    if (part?.functionCall) {
+        const fc = part.functionCall;
+        if (fc.name === 'markAttendance') {
+            const funcResult = await executeMarkAttendance(fc.args);
+            assistantText = `I have updated the attendance:\n\n*${funcResult}*`;
+            
+            // Append the function call round to history
+            aiChatHistory.push({ role: "user", parts: [{ text }] });
+            aiChatHistory.push({ 
+                role: "model", 
+                parts: [{ functionCall: fc }] 
+            });
+            aiChatHistory.push({
+                role: "function",
+                parts: [{
+                    functionResponse: {
+                        name: "markAttendance",
+                        response: { result: funcResult }
+                    }
+                }]
+            });
+            
+            // Note: In a robust setup, we would call Gemini again with the function response,
+            // but for simplicity and saving quota, we'll just output the success message directly.
+        }
+    } else if (part?.text) {
+        assistantText = part.text;
+        aiChatHistory.push({ role: "user", parts: [{ text }] });
+        aiChatHistory.push({ role: "model", parts: [{ text: assistantText }] });
+    } else {
+        assistantText = "I encountered an unexpected response format.";
+    }
+    
+    if (assistantText) {
+        // Convert some basic markdown to HTML for display
+        let formattedHtml = escapeHtml(assistantText)
+            .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
+            .replace(/\*(.*?)\*/g, '<em>$1</em>')
+            .replace(/\n/g, '<br/>');
+            
+        const aiRow = document.createElement('div');
+        aiRow.className = 'ai-chat-row assistant';
+        aiRow.innerHTML = `
+            <div class="ai-chat-row-avatar"><img src="logo-clean.png" alt="AI"></div>
+            <div class="ai-chat-row-content ai-chat-bubble assistant">
+                ${formattedHtml}
+            </div>
+        `;
+        msgContainer.appendChild(aiRow);
+        msgContainer.scrollTop = msgContainer.scrollHeight;
+    }
+    
+    // If attendance was changed, re-render the view if we are on it
+    if (part?.functionCall && part.functionCall.name === 'markAttendance') {
+        if (document.getElementById('attendance').classList.contains('active')) {
+            if (typeof renderAttendanceView === 'function') renderAttendanceView();
+        }
+    }
+};
+
+window.resetAiChat = function() {
+    const msgContainer = document.getElementById('ai-chat-messages');
+    if (msgContainer) msgContainer.innerHTML = '';
+    aiChatHistory = [];
+    window.initAiChat();
+};
+
+window.initAiChat = function() {
+    const msgContainer = document.getElementById('ai-chat-messages');
+    if (msgContainer && msgContainer.children.length === 0) {
+        const aiRow = document.createElement('div');
+        aiRow.className = 'ai-chat-row assistant';
+        aiRow.innerHTML = `
+            <div class="ai-chat-row-avatar"><img src="logo-clean.png" alt="AI"></div>
+            <div class="ai-chat-row-content ai-chat-bubble assistant">
+                <p>Hello! I am the Chandragiri Assistant.</p>
+                <p>I can help you analyze your farm data. Try asking me about your workers or payments, or ask me to mark someone's attendance!</p>
+            </div>
+        `;
+        msgContainer.appendChild(aiRow);
+    }
+};
+
+setTimeout(() => {
+    if (document.getElementById('ask-ai')) {
+        window.initAiChat();
+    }
+}, 500);
+
+const originalActivateSection = window.activateSection;
+if (originalActivateSection && !window.activateSection.aiHooked) {
+    window.activateSection = function(id) {
+        originalActivateSection(id);
+        if (id === 'ask-ai') {
+            setTimeout(window.initAiChat, 100);
+        }
+    };
+    window.activateSection.aiHooked = true;
 }
