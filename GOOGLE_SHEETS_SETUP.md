@@ -50,10 +50,11 @@ function doPost(e) {
       sh.autoResizeColumns(1, headers.length);
     }
 
+    writeSheet('Farms', sheets.Farms || []);
     writeSheet('Workers', sheets.Workers || []);
+    writeSheet('Payment', sheets.Payment || []);
     writeSheet('Attendance', sheets.Attendance || []);
-    writeSheet('Payments_Paid', sheets.Payments_Paid || []);
-    writeSheet('Payments_Unpaid', sheets.Payments_Unpaid || []);
+    writeSheet('Upload_Info', sheets['Upload Date and Time'] || []);
 
     return ContentService
       .createTextOutput(JSON.stringify({
@@ -89,10 +90,11 @@ function doPost(e) {
 
 ## Sheet meanings
 
-- `Workers`: one row per worker with current pending payment and number of farms worked.
-- `Attendance`: one row per attendance entry with wage, earned total, cycle ID, and payment status.
-- `Payments_Paid`: one row per worker paid in each completed payment cycle.
-- `Payments_Unpaid`: one row per worker still pending in the current active cycle.
+- `Farms`: list of agricultural locations, names, location, and capacity.
+- `Workers`: one row per worker with their role, daily wage, overtime charge, phone number, and bank details.
+- `Payment`: one row per worker with their daily wage, total days worked, total earned, paid amount, loan balance, and pending payout.
+- `Attendance`: one row per attendance entry with date, farm, worker name, work type, daily wage, and total earned.
+- `Upload_Info`: metadata containing the date, time, and user who performed the upload, plus statistics.
 
 ## Important notes
 

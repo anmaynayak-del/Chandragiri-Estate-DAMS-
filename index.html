@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="light">
+<html lang="en" data-theme="estate-green">
 
 <head>
     <meta charset="UTF-8">
@@ -41,7 +41,7 @@
             left: 0;
             width: 100%;
             height: 100%;
-            background: #F1F5F9;
+            background: var(--bg-1);
             display: flex;
             align-items: center;
             justify-content: center;
@@ -121,7 +121,7 @@
             document.head.appendChild(manifestLink);
         })();
     </script>
-    <meta name="theme-color" content="#8B5CF6">
+    <meta name="theme-color" content="#286140">
     <link rel="apple-touch-icon" href="./icon-honey.png?v=2">
 
 
@@ -166,13 +166,12 @@
     <!-- Login Screen Overlay -->
     <div id="login-screen" style="
         position: fixed; inset: 0; z-index: 9999;
-        background: radial-gradient(circle at top left, var(--bg-1) 0%, var(--bg-2) 100%);
+        background: var(--bg-1);
         display: none; align-items: center; justify-content: center;
     ">
         <div style="
             background: var(--surface);
             border: 1px solid var(--glass-border);
-            backdrop-filter: blur(24px);
             border-radius: var(--radius-lg);
             padding: 48px;
             width: 90%;
@@ -216,17 +215,18 @@
                         onfocus="this.style.borderColor='var(--primary)'; this.style.boxShadow='0 0 0 4px var(--primary-light)'"
                         onblur="this.style.borderColor='var(--border)'; this.style.boxShadow='none'">
                     <button type="button"
+                        onclick="const p = document.getElementById('login-pass'); if(p.type === 'password'){p.type='text'; this.textContent='Hide';}else{p.type='password'; this.textContent='Show';}"
                         style="
                         position: absolute; right: 14px; top: 50%; transform: translateY(-50%);
-                        background: none; border: none; font-size: 1.2rem; cursor: pointer; color: #94A3B8;
-                        padding: 0; display: flex; align-items: center; justify-content: center; outline: none;
+                        background: none; border: none; font-size: 1.2rem; cursor: pointer; color: var(--text-muted);
+                        padding: 0; display: flex; align-items: center; justify-content: center; outline: none; z-index: 10;
                     " title="Toggle Password Visibility"
                         data-i18n-title="login.togglePassword">Show</button>
                 </div>
             </div>
 
             <div id="login-error"
-                style="color: #ef4444; font-size: 0.85rem; margin-bottom: 16px; font-weight: 600; display: none;"
+                style="color: var(--danger); font-size: 0.85rem; margin-bottom: 16px; font-weight: 600; display: none;"
                 data-i18n="login.invalid">Invalid credentials</div>
 
             <button onclick="window.doLogin()" style="
@@ -359,10 +359,10 @@
                         <div style="display:flex; gap:12px; flex-wrap:wrap;">
                             <button class="btn" onclick="window.clearAllPayments()" style="
                             padding: 14px 28px;
-                            background: linear-gradient(135deg, #DC2626, #991B1B);
-                            color: white; border: none; border-radius: var(--radius-pill);
+                            background: var(--danger);
+                            color: var(--on-danger); border: none; border-radius: var(--radius-pill);
                             font-family: inherit; font-size: 1rem; font-weight: 700;
-                            cursor: pointer; box-shadow: 0 4px 12px rgba(220,38,38,0.3);
+                            cursor: pointer; box-shadow: var(--shadow-sm);
                         "><span
                                     data-i18n="dashboard.clearAllPayments">Clear All Payments (Admin Only)</span></button>
                             <button class="btn btn-secondary" onclick="window.openPaymentDeleteModal()" style="
@@ -397,7 +397,7 @@
                     <header class="section-header flex-between">
                         <div>
                             <h2 style="color: var(--text-strong); font-size: 2.8rem; font-weight: 800; letter-spacing: -0.04em; margin-bottom: 4px;"
-                                data-i18n="workers.title">Workforce</h2>
+                                data-i18n="workers.title">Workers Names</h2>
                             <p style="font-size: 1.1rem; color: var(--text-muted); font-weight: 500; margin-bottom: 12px;"
                                 data-i18n="workers.subtitle">Manage personnel and crew details.</p>
                         </div>
@@ -446,12 +446,8 @@
                                 data-i18n="attendance.export">Export Attendance (Excel)</button>
                             <button class="btn" id="admin-clear-attendance-btn"
                                 onclick="window.openAttendanceClearModal()"
-                                style="display:none; height: fit-content; margin-top: 8px; background: linear-gradient(135deg, #DC2626, #991B1B); color: white; border: none; box-shadow: 0 4px 12px rgba(220,38,38,0.3);"
+                                style="display:none; height: fit-content; margin-top: 8px; background: var(--danger); color: var(--on-danger); border: none; box-shadow: var(--shadow-sm);"
                                 data-i18n="attendance.clear">Save Excel &amp; Delete Attendance</button>
-                            <button class="btn btn-secondary" id="admin-restore-attendance-btn"
-                                onclick="window.restoreLastAttendanceSnapshot()"
-                                style="display:none; height: fit-content; margin-top: 8px; border: 1px solid var(--primary); color: var(--primary);"
-                                data-i18n="attendance.restoreLastDeleted">Restore Last Deleted Attendance</button>
                         </div>
                     </header>
 
@@ -605,10 +601,12 @@
                                 data-i18n="profile.selectTheme">Select Theme</label>
                             <select id="profile-theme" onchange="window.setTheme(this.value)"
                                 style="width: 100%; padding: 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text-strong); font-family: inherit; margin-bottom: 24px;">
-                                <option value="light" data-i18n="menu.lightMode">Light Mode</option>
-                                <option value="dark" data-i18n="menu.darkMode">Dark Mode</option>
-                                <option value="comfort" data-i18n="menu.comfortMode">Comfort Mode</option>
-                                <option value="vibrant" data-i18n="menu.vibrantMode">Vibrant Mode</option>
+                                <option value="estate-green" data-i18n="menu.estateGreenMode">Estate Green</option>
+                                <option value="forest-sand" data-i18n="menu.forestSandMode">Forest Sand</option>
+                                <option value="olive-cream" data-i18n="menu.oliveCreamMode">Olive Cream</option>
+                                <option value="charcoal-green" data-i18n="menu.charcoalGreenMode">Charcoal Green</option>
+                                <option value="light" data-i18n="menu.lightMode">Light</option>
+                                <option value="dark" data-i18n="menu.darkMode">Dark</option>
                             </select>
 
                             <div style="padding-top: 16px; border-top: 1px dashed var(--border);">
@@ -667,7 +665,7 @@
                             </div>
                             <div class="ai-chat-settings-actions">
                                 <button class="ai-chat-settings-btn-primary" onclick="window.saveAiApiKey()">Save Key</button>
-                                <button class="ai-chat-settings-btn-secondary" onclick="window.toggleAiSettings(false)">Back</button>
+                                <button class="ai-chat-settings-btn-secondary" onclick="window.toggleAiSettings(false)">Continue without AI</button>
                             </div>
                         </div>
 
@@ -687,7 +685,7 @@
                             </div>
                             <div class="ai-chat-header-actions">
                                 <button class="ai-chat-btn" onclick="window.resetAiChat()" title="Reset Conversation">🧹</button>
-                                <button class="ai-chat-btn" onclick="window.toggleAiSettings()" title="Settings">⚙️</button>
+                                <button id="ai-chat-settings-btn" class="ai-chat-btn" onclick="window.toggleAiSettings()" title="Settings">⚙️</button>
                                 <button class="ai-chat-btn" onclick="window.toggleAiChat(false)" title="Minimize">✖</button>
                             </div>
                         </div>
@@ -713,6 +711,32 @@
         </div>
 
         <!-- Modals -->
+
+        <!-- Delete Payments Modal -->
+        <div id="delete-payments-modal" class="modal-overlay" aria-hidden="true">
+            <div class="modal-content" role="dialog" aria-labelledby="delete-payments-title">
+                <button class="close-btn" onclick="window.toggleModal('delete-payments-modal')" aria-label="Close modal"
+                    data-i18n-aria-label="common.close">&times;</button>
+                <h2 id="delete-payments-title" data-i18n="payments.deleteRangeTitle">Delete Payments by Date Range</h2>
+                <div class="form-group">
+                    <p style="color: var(--text-muted); font-size: 0.9rem; margin-bottom: 16px;" data-i18n="payments.deleteRangeDesc">
+                        Select a date range. All payments matching these dates will be permanently deleted, and the workers' paid and loan balances will be rolled back automatically.
+                    </p>
+                    <div style="display:flex; gap:12px;">
+                        <div style="flex:1;">
+                            <label for="delete-payments-start" data-i18n="attendance.startDate">Start Date</label>
+                            <input type="date" id="delete-payments-start" class="form-select">
+                        </div>
+                        <div style="flex:1;">
+                            <label for="delete-payments-end" data-i18n="attendance.endDate">End Date</label>
+                            <input type="date" id="delete-payments-end" class="form-select">
+                        </div>
+                    </div>
+                </div>
+                <button class="btn btn-primary" onclick="window.confirmPaymentDelete()" style="width: 100%; background: var(--danger); color: var(--on-danger); box-shadow: var(--shadow-sm);"
+                    data-i18n="payments.confirmDelete">Confirm Deletion</button>
+            </div>
+        </div>
 
         <!-- Export Modal -->
         <div id="export-modal" class="modal-overlay" aria-hidden="true">
@@ -818,7 +842,7 @@
                     <button type="button" class="btn btn-secondary"
                         onclick="window.toggleModal('clear-attendance-modal')" data-i18n="common.cancel">Cancel</button>
                     <button type="button" class="btn" onclick="window.confirmAttendanceClear()"
-                        style="background: linear-gradient(135deg, #DC2626, #991B1B); color: white; border: none;"
+                        style="background: var(--danger); color: var(--on-danger); border: none;"
                         data-i18n="clearAttendance.action">Save Excel &amp; Delete</button>
                 </div>
             </div>
@@ -847,7 +871,7 @@
                         <button type="submit" class="btn btn-primary" style="flex: 2;"
                             data-i18n="farmModal.saveFarm">Save Farm</button>
                         <button type="button" id="delete-farm-btn" class="btn"
-                            style="background: transparent; color: #DC2626; border: 1px solid #DC2626; display: none; padding: 10px 16px;"
+                            style="background: transparent; color: var(--danger); border: 1px solid var(--danger); display: none; padding: 10px 16px;"
                             onclick="window.deleteFarm()">
                             <span data-i18n="farmModal.deleteFarm">Delete</span>
                         </button>
@@ -933,7 +957,7 @@
                         <button type="submit" class="btn btn-primary" style="flex: 1;"
                             data-i18n="workerModal.saveWorker">Save Worker</button>
                         <button type="button" id="delete-worker-btn" class="btn"
-                            style="background: transparent; color: #DC2626; border: 1px solid #DC2626; display: none; padding: 10px 16px;"
+                            style="background: transparent; color: var(--danger); border: 1px solid var(--danger); display: none; padding: 10px 16px;"
                             onclick="window.deleteWorker()">
                             <span data-i18n="common.delete">Delete</span>
                         </button>
@@ -951,7 +975,7 @@
                     <input type="hidden" id="payment-worker-id" value="">
 
                     <div
-                        style="margin-bottom: 24px; padding: 20px; background: #F8FAFC; border-radius: var(--radius-sm); border: 1px solid var(--border);">
+                        style="margin-bottom: 24px; padding: 20px; background: var(--bg-1); border-radius: var(--radius-sm); border: 1px solid var(--border);">
                         <p style="margin:0; color:var(--text-muted); font-size:1rem;"><span
                                 data-i18n="paymentModal.currentPaid">Current Total Paid</span>: <strong
                                 id="current-paid-display"
@@ -1012,35 +1036,6 @@
             </div>
         </div>
 
-        <div id="delete-payments-modal" class="modal-overlay" aria-hidden="true">
-            <div class="modal-content" role="dialog" aria-labelledby="delete-payments-modal-title">
-                <button class="close-btn" onclick="window.toggleModal('delete-payments-modal')" aria-label="Close modal"
-                    data-i18n-aria-label="common.close">&times;</button>
-                <h2 id="delete-payments-modal-title">Delete Payments by Date Range</h2>
-                <p style="color: var(--text-muted); margin-bottom: 20px; line-height: 1.6;">
-                    This permanently deletes payment history records whose payment date falls inside the selected range.
-                </p>
-                <div class="form-row">
-                    <div class="form-group" style="flex:1;">
-                        <label for="delete-payments-start">Start Date</label>
-                        <input type="date" id="delete-payments-start" class="form-select">
-                    </div>
-                    <div class="form-group" style="flex:1;">
-                        <label for="delete-payments-end">End Date</label>
-                        <input type="date" id="delete-payments-end" class="form-select">
-                    </div>
-                </div>
-                <div style="margin-bottom: 24px; padding: 14px 16px; border-radius: 12px; background: var(--bg-1); border: 1px dashed var(--border); color: var(--text-muted); line-height: 1.6;">
-                    <strong style="display:block; margin-bottom: 4px; color: var(--text-body);">Admin-only action</strong>
-                    <span>Matching payment records will be removed and linked worker balances will be adjusted.</span>
-                </div>
-                <div class="form-actions">
-                    <button type="button" class="btn btn-secondary" onclick="window.toggleModal('delete-payments-modal')">Cancel</button>
-                    <button type="button" class="btn" onclick="window.confirmPaymentRangeDelete()" style="background: linear-gradient(135deg, #DC2626, #991B1B); color: white; border: none;">Delete Payments</button>
-                </div>
-            </div>
-        </div>
-
         <!-- Admin Panel Modal -->
         <div id="admin-modal" class="modal-overlay" aria-hidden="true">
             <div class="modal-content admin-modal-content" role="dialog">
@@ -1089,19 +1084,27 @@
                                 <div style="display: flex; gap: 16px; flex-wrap: wrap;">
                                     <label
                                         style="display: flex; align-items: center; gap: 6px; cursor: pointer; color: var(--text-body); font-size: 0.9rem;">
+                                        <input type="checkbox" id="allow-theme-estate-green" class="theme-allow-chk" checked> Estate Green
+                                    </label>
+                                    <label
+                                        style="display: flex; align-items: center; gap: 6px; cursor: pointer; color: var(--text-body); font-size: 0.9rem;">
+                                        <input type="checkbox" id="allow-theme-forest-sand" class="theme-allow-chk" checked> Forest Sand
+                                    </label>
+                                    <label
+                                        style="display: flex; align-items: center; gap: 6px; cursor: pointer; color: var(--text-body); font-size: 0.9rem;">
+                                        <input type="checkbox" id="allow-theme-olive-cream" class="theme-allow-chk" checked> Olive Cream
+                                    </label>
+                                    <label
+                                        style="display: flex; align-items: center; gap: 6px; cursor: pointer; color: var(--text-body); font-size: 0.9rem;">
+                                        <input type="checkbox" id="allow-theme-charcoal-green" class="theme-allow-chk" checked> Charcoal Green
+                                    </label>
+                                    <label
+                                        style="display: flex; align-items: center; gap: 6px; cursor: pointer; color: var(--text-body); font-size: 0.9rem;">
                                         <input type="checkbox" id="allow-theme-light" class="theme-allow-chk" checked> Light
                                     </label>
                                     <label
                                         style="display: flex; align-items: center; gap: 6px; cursor: pointer; color: var(--text-body); font-size: 0.9rem;">
                                         <input type="checkbox" id="allow-theme-dark" class="theme-allow-chk" checked> Dark
-                                    </label>
-                                    <label
-                                        style="display: flex; align-items: center; gap: 6px; cursor: pointer; color: var(--text-body); font-size: 0.9rem;">
-                                        <input type="checkbox" id="allow-theme-vibrant" class="theme-allow-chk" checked> Vibrant
-                                    </label>
-                                    <label
-                                        style="display: flex; align-items: center; gap: 6px; cursor: pointer; color: var(--text-body); font-size: 0.9rem;">
-                                        <input type="checkbox" id="allow-theme-comfort" class="theme-allow-chk" checked> Comfort
                                     </label>
                                 </div>
                             </div>
@@ -1329,6 +1332,7 @@
 
     <!-- Libraries and App Logic: loaded in dependency order -->
     <script defer src="https://www.gstatic.com/firebasejs/10.8.1/firebase-app-compat.js"></script>
+    <script defer src="https://www.gstatic.com/firebasejs/10.8.1/firebase-auth-compat.js"></script>
     <script defer src="https://www.gstatic.com/firebasejs/10.8.1/firebase-firestore-compat.js"></script>
     <script defer src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
     <script defer src="i18n.js?v=6.2.4"></script>

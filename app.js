@@ -27,6 +27,7 @@ let cloudStateUnsubscribe = null;
 let state = {
     farms: [],
     workers: [],
+    deletedWorkers: {},
     attendance: {},
     paymentHistory: [],
     auditLogs: [],
@@ -38,6 +39,14 @@ let state = {
 };
 
 let currentUser = null;
+
+// --- AI Key Sync ---
+// In-memory cache of Gemini API keys loaded from Firestore.
+// Keys are stored in Firestore at appSettings/aiConfig so ALL accounts share
+// the same admin-saved key configuration. localStorage is only used as a
+// read-once migration fallback on the very first admin save.
+let _cachedAiKeys = [];
+let _aiOfflineDetected = false; // Prevents repeated auto-saves per session.
 const USER_DELETE_UNDO_MS = 10000;
 const pendingUserDeletes = new Map();
 const AUTO_BACKUP_STALE_MS = 24 * 60 * 60 * 1000;
@@ -56,34 +65,9 @@ const GUEST_ACCESS_DAY_MS = 24 * 60 * 60 * 1000;
 
 // Emergency Backup System
 window.emergencyBackup = function () {
-    try {
-        const key = currentUser?.isDemo ? 'farmWorkerState_demo' : 'farmWorkerState';
-        const data = localStorage.getItem(key);
-        if (!data) return null;
-
-        const backup = {
-            timestamp: Date.now(),
-            user: currentUser?.username || 'unknown',
-            data: JSON.parse(data),
-            hash: btoa(encodeURIComponent(data)).slice(0, 32),
-            version: `${APP_VERSION}-protected`
-        };
-
-        // Save to multiple backup slots (rotating)
-        const backupKey = `backup_${Date.now()}`;
-        localStorage.setItem(backupKey, JSON.stringify(backup));
-
-        // Keep only last 5 backups
-        const keys = Object.keys(localStorage).filter(k => k.startsWith('backup_'));
-        if (keys.length > 5) {
-            keys.sort().slice(0, keys.length - 5).forEach(k => localStorage.removeItem(k));
-        }
-
-        return backup.hash;
-    } catch (e) {
-        console.error('Backup failed:', e);
-        return null;
-    }
+    // Emergency backup now exports live state directly — not from localStorage cache
+    console.warn('emergencyBackup: business data is no longer cached in localStorage.');
+    return null;
 };
 
 // Data Integrity Validator
@@ -119,16 +103,8 @@ function validateDataIntegrity() {
     return true;
 }
 
-// Auto-backup every 24 hours; only runs after data has loaded from Firestore.
-let autoBackupInterval = setInterval(() => {
-    if (!isHydrated) return; // Don't backup before real data has loaded
-    const lastBackup = parseInt(localStorage.getItem('last_auto_backup') || '0');
-    const now = Date.now();
-    if (now - lastBackup > AUTO_BACKUP_STALE_MS) {
-        window.emergencyBackup();
-        localStorage.setItem('last_auto_backup', now);
-    }
-}, AUTO_BACKUP_INTERVAL_MS);
+// Auto-backup interval disabled: business data is no longer cached locally.
+let autoBackupInterval = null;
 
 // Lightweight corruption detection; checks structure, not full serialization.
 let corruptionCheckInterval = setInterval(() => {
@@ -206,13 +182,25 @@ const MAX_DAILY_WORK_CAPACITY = 1;
 const GOOGLE_SHEETS_WEBHOOK_STORAGE_KEY = 'chandragiri_google_sheets_webhook_url';
 const GOOGLE_SHEETS_LAST_SYNC_STORAGE_KEY = 'chandragiri_google_sheets_last_sync_at';
 const DEFAULT_GOOGLE_SHEETS_CONFIG = Object.freeze({ webhookUrl: '', lastSyncAt: 0, updatedAt: 0 });
-const DEFAULT_THEME_MODES = Object.freeze(['light', 'dark', 'vibrant', 'comfort']);
-const THEME_LABEL_KEYS = Object.freeze({
-    light: 'menu.lightMode',
-    dark: 'menu.darkMode',
-    vibrant: 'menu.vibrantMode',
-    comfort: 'menu.comfortMode'
+const DEFAULT_THEME = 'estate-green';
+const DEFAULT_THEME_MODES = Object.freeze(['estate-green', 'forest-sand', 'olive-cream', 'charcoal-green', 'light', 'dark']);
+const LEGACY_THEME_ALIASES = Object.freeze({
+    vibrant: 'estate-green',
+    comfort: 'olive-cream'
 });
+const THEME_LABEL_KEYS = Object.freeze({
+    'estate-green': 'menu.estateGreenMode',
+    'forest-sand': 'menu.forestSandMode',
+    'olive-cream': 'menu.oliveCreamMode',
+    'charcoal-green': 'menu.charcoalGreenMode',
+    light: 'menu.lightMode',
+    dark: 'menu.darkMode'
+});
+
+function normalizeTheme(theme) {
+    if (DEFAULT_THEME_MODES.includes(theme)) return theme;
+    return LEGACY_THEME_ALIASES[theme] || DEFAULT_THEME;
+}
 
 function getAllowedThemes(user = currentUser) {
     if (!user) return [...DEFAULT_THEME_MODES];
@@ -221,9 +209,10 @@ function getAllowedThemes(user = currentUser) {
     const storedThemes = Array.isArray(user.allowedThemes)
         ? user.allowedThemes
         : [...DEFAULT_THEME_MODES];
-    const normalizedThemes = DEFAULT_THEME_MODES.filter(theme => storedThemes.includes(theme));
+    const storedThemeSet = new Set(storedThemes.map(normalizeTheme));
+    const normalizedThemes = DEFAULT_THEME_MODES.filter(theme => storedThemeSet.has(theme));
 
-    return normalizedThemes.length ? normalizedThemes : ['light'];
+    return normalizedThemes.length ? normalizedThemes : [DEFAULT_THEME];
 }
 
 function renderThemeSelectOptions(selectEl, user = currentUser) {
@@ -242,6 +231,7 @@ function renderThemeSelectOptions(selectEl, user = currentUser) {
     selectEl.innerHTML = allowedThemes.map(theme => (
         `<option value="${theme}" data-i18n="${THEME_LABEL_KEYS[theme]}">${t(THEME_LABEL_KEYS[theme])}</option>`
     )).join('');
+    currentTheme = normalizeTheme(currentTheme);
     selectEl.value = allowedThemes.includes(currentTheme) ? currentTheme : allowedThemes[0];
 }
 
@@ -462,10 +452,10 @@ function sanitizeAttendance(attendance, options = {}) {
                 if (!rawWorkerKey) return;
                 const safeWorkerId = workerIdSet.has(rawWorkerKey)
                     ? rawWorkerKey
-                    : (workerNameToId.get(rawWorkerKey.toLowerCase()) || rawWorkerKey);
-                if (!safeWorkerId) return;
+                    : workerNameToId.get(rawWorkerKey.toLowerCase());
+                if (!safeWorkerId) return; // FIX: Completely drop attendance for workers who have been deleted
                 const safeValue = normalizeAttendanceValue(workerMap[workerId]);
-                // FIX 2: Skip storing '0' values; absent means no entry.
+                // Skip storing '0' values; absent means no entry.
                 if (safeValue === null || safeValue === '0') return;
                 if (!cleaned[safeDate]) cleaned[safeDate] = {};
                 if (!cleaned[safeDate][safeFarmId]) cleaned[safeDate][safeFarmId] = {};
@@ -528,18 +518,35 @@ function sanitizeOvertimeEntries(entries) {
         .filter(Boolean);
 }
 
-function sanitizeWorkers(workers, attendance = {}) {
+function sanitizeWorkers(workers, attendance = {}, deletedWorkers = {}) {
     if (!Array.isArray(workers)) workers = [];
+    const deletedMap = deletedWorkers || {};
+    const filteredWorkers = workers.filter(w => !w.id || !deletedMap[w.id]);
 
-    const byId = new Map();
-    workers.forEach(raw => {
+    const byStableKey = new Map();
+    const result = [];
+    
+    filteredWorkers.forEach(raw => {
         const workerId = cleanText(raw?.id);
         if (!workerId) return;
-        const existing = byId.get(workerId) || {};
+        
+        const existing = byStableKey.get(workerId) || {};
+        const phone = cleanText(raw?.phone || existing?.phone);
+        const normalizedPhone = phone.replace(/\D/g, '');
+        const workerCode = cleanText(raw?.workerCode) || (normalizedPhone ? `phone_${normalizedPhone}` : `code_${workerId}`);
+        
+        const identityKey = normalizedPhone ? `phone:${normalizedPhone}` : `code:${workerCode}`;
+        
+        if (byStableKey.has(identityKey) && byStableKey.get(identityKey) !== workerId) {
+            console.warn(`[Sanitize] Blocked duplicate worker ${raw.name} due to stable identity key: ${identityKey}`);
+            return;
+        }
+
         const safeName = sanitizeWorkerName(raw?.name, workerId) || sanitizeWorkerName(existing.name, workerId);
-        byId.set(workerId, {
+        
+        const sanitizedWorker = {
             ...existing,
-            ...raw,           // preserve all extra fields
+            ...raw,
             id: workerId,
             name: safeName,
             role: cleanText(raw?.role || existing?.role) || 'Daily Worker',
@@ -548,7 +555,7 @@ function sanitizeWorkers(workers, attendance = {}) {
             initialDebt: Number(raw?.initialDebt ?? existing?.initialDebt ?? 0) || 0,
             paidAmount: Number(raw?.paidAmount ?? existing?.paidAmount ?? 0) || 0,
             loanAmount: Math.max(0, Number(raw?.loanAmount ?? existing?.loanAmount ?? 0) || 0),
-            phone: cleanText(raw?.phone || existing?.phone),
+            phone: phone,
             bankName: cleanText(raw?.bankName || existing?.bankName),
             accountNum: cleanText(raw?.accountNum || existing?.accountNum),
             ifsc: cleanText(raw?.ifsc || existing?.ifsc),
@@ -556,11 +563,15 @@ function sanitizeWorkers(workers, attendance = {}) {
             overtime: Array.isArray(raw?.overtime) ? raw.overtime : (Array.isArray(existing?.overtime) ? existing.overtime : []),
             loanResetBaseline: Number(raw?.loanResetBaseline ?? existing?.loanResetBaseline ?? 0) || 0,
             lastSettledDate: cleanText(raw?.lastSettledDate || existing?.lastSettledDate),
-            createdBy: cleanText(raw?.createdBy || existing?.createdBy)
-        });
+            createdBy: cleanText(raw?.createdBy || existing?.createdBy),
+            workerCode: workerCode
+        };
+        
+        byStableKey.set(identityKey, workerId);
+        result.push(sanitizedWorker);
     });
 
-    return Array.from(byId.values()).filter(worker => !cleanText(worker.name).toLowerCase().includes('recovered worker'));
+    return result.filter(worker => !cleanText(worker.name).toLowerCase().includes('recovered worker'));
 }
 
 function sanitizePaymentHistory(entries) {
@@ -609,8 +620,9 @@ function sanitizePaymentHistory(entries) {
 
 function sanitizeStateForPersistence(rawState) {
     const next = { ...rawState };
+    if (!next.deletedWorkers || typeof next.deletedWorkers !== 'object') next.deletedWorkers = {};
     next.farms = sanitizeFarms(next.farms);
-    next.workers = sanitizeWorkers(next.workers, next.attendance);
+    next.workers = sanitizeWorkers(next.workers, next.attendance, next.deletedWorkers);
     next.attendance = sanitizeAttendance(next.attendance, { farms: next.farms, workers: next.workers });
     next.paymentHistory = sanitizePaymentHistory(next.paymentHistory);
     if (!Array.isArray(next.auditLogs)) next.auditLogs = [];
@@ -619,6 +631,17 @@ function sanitizeStateForPersistence(rawState) {
     // Fix 4: Ensure weatherConfig is always initialized (previously missing from sanitize)
     if (!next.weatherConfig || typeof next.weatherConfig !== 'object') {
         next.weatherConfig = { lat: 14.6191, lon: 74.8441, locationName: 'Chandragiri Estate' };
+    }
+    if (next.lastWeather) {
+        next.lastWeather = {
+            temperature: next.lastWeather.temperature,
+            weathercode: next.lastWeather.weathercode,
+            windspeed: next.lastWeather.windspeed,
+            time: next.lastWeather.time,
+            condition: next.lastWeather.condition
+        };
+    } else {
+        next.lastWeather = null;
     }
     next.googleSheetsConfig = sanitizeGoogleSheetsConfig(next.googleSheetsConfig, getLegacyGoogleSheetsConfig());
     next.syncMeta = sanitizeSyncMeta(next.syncMeta);
@@ -640,37 +663,13 @@ function mergeRecordsById(cloudItems, localItems) {
     return Array.from(merged.values());
 }
 
-function mergeCloudStateWithLocalEdits(cloudData, localData) {
-    const safeCloud = sanitizeStateForPersistence({ ...state, ...cloudData });
-    const safeLocal = sanitizeStateForPersistence(localData);
-    const safeCloudSheets = sanitizeGoogleSheetsConfig(safeCloud.googleSheetsConfig);
-    const safeLocalSheets = sanitizeGoogleSheetsConfig(safeLocal.googleSheetsConfig);
-    return sanitizeStateForPersistence({
-        ...safeCloud,
-        ...safeLocal,
-        farms: mergeRecordsById(safeCloud.farms, safeLocal.farms),
-        workers: mergeRecordsById(safeCloud.workers, safeLocal.workers),
-        attendance: safeLocal.attendance,
-        paymentHistory: mergeRecordsById(safeCloud.paymentHistory, safeLocal.paymentHistory),
-        paymentCycles: mergeRecordsById(safeCloud.paymentCycles, safeLocal.paymentCycles),
-        auditLogs: Array.isArray(safeLocal.auditLogs) && safeLocal.auditLogs.length > 0
-            ? safeLocal.auditLogs
-            : (safeCloud.auditLogs || []),
-        extraWages: { ...(safeCloud.extraWages || {}), ...(safeLocal.extraWages || {}) },
-        backupMeta: { ...(safeCloud.backupMeta || {}), ...(safeLocal.backupMeta || {}) },
-        weatherConfig: { ...(safeCloud.weatherConfig || {}), ...(safeLocal.weatherConfig || {}) },
-        googleSheetsConfig: safeLocalSheets.updatedAt >= safeCloudSheets.updatedAt ? safeLocalSheets : safeCloudSheets,
-        syncMeta: getStateUpdatedAt(safeLocal) >= getStateUpdatedAt(safeCloud) ? safeLocal.syncMeta : safeCloud.syncMeta,
-        currentPaymentCycleId: cleanText(safeLocal.currentPaymentCycleId || safeCloud.currentPaymentCycleId),
-        currentCycleStartDate: parseImportedDate(safeLocal.currentCycleStartDate || safeCloud.currentCycleStartDate) || ''
-    });
-}
 
 function getFirestoreStatePayload(sourceState = state) {
     const safeState = sanitizeStateForPersistence(sourceState);
     return {
         farms: safeState.farms,
         workers: safeState.workers,
+        deletedWorkers: safeState.deletedWorkers || {},
         attendance: safeState.attendance,
         paymentHistory: safeState.paymentHistory || [],
         paymentCycles: safeState.paymentCycles || [],
@@ -680,6 +679,7 @@ function getFirestoreStatePayload(sourceState = state) {
         extraWages: safeState.extraWages || {},
         backupMeta: safeState.backupMeta || {},
         weatherConfig: safeState.weatherConfig || {},
+        lastWeather: safeState.lastWeather || null,
         googleSheetsConfig: safeState.googleSheetsConfig || DEFAULT_GOOGLE_SHEETS_CONFIG,
         syncMeta: safeState.syncMeta || sanitizeSyncMeta()
     };
@@ -885,24 +885,15 @@ function saveState() {
     }
     if (currentUser) setSession(currentUser);
     const key = currentUser?.isDemo ? 'farmWorkerState_demo' : 'farmWorkerState';
-    try { localStorage.setItem(key, JSON.stringify(state)); } catch (e) {
-        console.warn('Local state save failed.', e);
-    }
+    // Business data is no longer cached in localStorage — Firestore is the only source of truth.
+    // We still keep the key variable for compatibility with demo mode checks below.
 
     if (!hasCompletedInitialCloudSync && currentUser && !currentUser.isDemo) {
         hasPendingLocalChanges = true;
     }
 
-    // SAFETY: Never write to Firestore if we haven't even loaded the data yet OR if in demo mode
+    // SAFETY: Never write to Firestore before real data has loaded OR if in demo mode
     if (!isHydrated || (currentUser && currentUser.isDemo)) return;
-
-    // SAFETY: Never write an empty state to Firestore; this prevents race conditions where
-    // the blank initial state overwrites real cloud data before it has loaded.
-    const hasNoData = (!state.farms || state.farms.length === 0) && (!state.workers || state.workers.length === 0);
-    if (hasNoData) {
-        console.warn('saveState: Blocked Firestore write; state appears uninitialized (no farms or workers).');
-        return;
-    }
 
     if (currentUser && !currentUser.isDemo) {
         clearTimeout(firestoreSyncTimer); // FIX 7: Clear previously queued syncs to prevent API hammering
@@ -939,20 +930,14 @@ function loadState() {
         cloudStateUnsubscribe();
         cloudStateUnsubscribe = null;
     }
-    const key = currentUser?.isDemo ? 'farmWorkerState_demo' : 'farmWorkerState';
-    const saved = localStorage.getItem(key);
-    const hasLocalCache = !!saved;
-    if (saved) {
-        try {
-            const p = JSON.parse(saved);
-            state = sanitizeStateForPersistence({ ...state, ...p });
-            // FIX 1: Removed the erroneous `if (currentUser?.isDemo) renderAll()` call here.
-            // Demo mode's renderAll() is correctly called once in the early-return block below,
-            // preventing a double-render that caused state flicker and wasted cycles.
-        } catch (e) {
-            console.warn('Saved local state could not be parsed; continuing with defaults.', e);
-        }
-    }
+    // Business data is no longer read from localStorage — always load from Firestore.
+    // Clear any old cached business data that may still exist in the browser.
+    try {
+        localStorage.removeItem('farmWorkerState');
+        localStorage.removeItem('farmWorkerState_demo');
+        localStorage.removeItem('farmWorkerDeletedAttendanceSnapshot');
+    } catch (_e) { /* ignore */ }
+    const hasLocalCache = false;
     syncLegacyGoogleSheetsStorage(getGoogleSheetsConfig());
 
     let pendingInitialSnapshot = null;
@@ -961,23 +946,26 @@ function loadState() {
     const persistHydratedState = nextState => {
         state = sanitizeStateForPersistence(nextState);
         state.googleSheetsConfig = syncLegacyGoogleSheetsStorage(getGoogleSheetsConfig());
-        try { localStorage.setItem(key, JSON.stringify(state)); } catch (e) {
-            console.warn('Hydrated state could not be saved locally.', e);
-        }
+        // Business data is NOT written back to localStorage — Firestore is the only source of truth.
     };
     const analyzeInitialSources = cloudData => {
         const safeLocal = sanitizeStateForPersistence(state);
-        const safeCloud = sanitizeStateForPersistence({ ...safeLocal, ...(cloudData || {}) });
+        const safeCloud = sanitizeStateForPersistence({ 
+            ...safeLocal, 
+            ...(cloudData || {}),
+            attendance: cloudData?.attendance || {},
+            workers: cloudData?.workers || [],
+            farms: cloudData?.farms || [],
+            paymentHistory: cloudData?.paymentHistory || [],
+            deletedWorkers: cloudData?.deletedWorkers || {}
+        });
         const localHasData = (safeLocal.workers?.length > 0 || safeLocal.farms?.length > 0);
         const cloudHasData = (safeCloud.workers?.length > 0 || safeCloud.farms?.length > 0);
-        const localUpdatedAt = getStateUpdatedAt(safeLocal);
-        const cloudUpdatedAt = getStateUpdatedAt(safeCloud);
         return {
             safeLocal,
             safeCloud,
             localHasData,
-            cloudHasData,
-            preferLocal: localHasData && localUpdatedAt > cloudUpdatedAt
+            cloudHasData
         };
     };
     const finalizeHydration = (nextState, options = {}) => {
@@ -992,11 +980,57 @@ function loadState() {
         // Auto-repair: remove cross-farm duplicate attendance from historical data.
         // If any are found, immediately sync the cleaned state to Firestore.
         const crossFarmFixed = fixCrossFarmDuplicates();
-        if (crossFarmFixed > 0 && currentUser && !currentUser.isDemo) {
-            console.warn('Cross-farm duplicates fixed on load. Syncing clean data to Firestore...');
-            syncStateToFirestore(state, { merge: false }).catch(e => console.error('Sync after cross-farm fix failed:', e));
+        
+        // FIX: Startup Cleanup Routine - Purge any ghost records that survived previous deletions
+        let cleanedGhosts = false;
+        if (state.deletedWorkers && Object.keys(state.deletedWorkers).length > 0) {
+            const deletedIds = new Set(Object.keys(state.deletedWorkers));
+            
+            if (state.attendance) {
+                Object.keys(state.attendance).forEach(date => {
+                    Object.keys(state.attendance[date]).forEach(farm => {
+                        deletedIds.forEach(id => {
+                            if (state.attendance[date][farm][id] !== undefined) {
+                                delete state.attendance[date][farm][id];
+                                cleanedGhosts = true;
+                            }
+                        });
+                        if (Object.keys(state.attendance[date][farm]).length === 0) {
+                            delete state.attendance[date][farm];
+                        }
+                    });
+                    if (Object.keys(state.attendance[date]).length === 0) {
+                        delete state.attendance[date];
+                    }
+                });
+            }
+            
+            if (state.paymentHistory) {
+                const initialLen = state.paymentHistory.length;
+                state.paymentHistory = state.paymentHistory.filter(entry => !deletedIds.has(entry.workerId));
+                if (state.paymentHistory.length !== initialLen) cleanedGhosts = true;
+            }
+            
+            if (state.extraWages) {
+                deletedIds.forEach(id => {
+                    if (state.extraWages[id]) {
+                        delete state.extraWages[id];
+                        cleanedGhosts = true;
+                    }
+                });
+            }
+        }
+
+        if ((crossFarmFixed > 0 || cleanedGhosts) && currentUser && !currentUser.isDemo) {
+            console.warn('Data corruption/ghost records fixed on load. Syncing clean data to Firestore...');
+            syncStateToFirestore(state, { merge: false }).catch(e => console.error('Sync after repair failed:', e));
         }
         renderAll();
+
+        // Load AI config (keys) from Firestore so all users see admin-saved keys.
+        if (currentUser && !currentUser.isDemo) {
+            loadAiConfig();
+        }
 
         if (syncBackToCloud && currentUser && !currentUser.isDemo) {
             hasPendingLocalChanges = false;
@@ -1004,31 +1038,24 @@ function loadState() {
         }
     };
 
-    // Safety timeout: if Firestore is slow, rely on the local hydration we already did.
+    // Safety timeout: if Firestore is slow, only use cloud snapshot, never raw local cache.
     const loadTimeout = setTimeout(() => {
         showLoading(false);
         if (!hasCompletedInitialCloudSync) {
             if (pendingInitialSnapshot?.exists) {
-                const { safeLocal, safeCloud, localHasData, cloudHasData } = analyzeInitialSources(pendingInitialSnapshot.data());
-                const fallbackState = (!localHasData && cloudHasData) || getStateUpdatedAt(safeCloud) > getStateUpdatedAt(safeLocal)
-                    ? safeCloud
-                    : safeLocal;
-                console.warn("Load timeout: using cached state until Firestore confirms the latest data.");
-                finalizeHydration(fallbackState, { usingLocalFallback: true });
-                return;
-            }
-            if (hasLocalCache) {
-                console.warn("Load timeout: using local cache until cloud sync responds.");
-                finalizeHydration(state, { usingLocalFallback: true });
+                const { safeCloud } = analyzeInitialSources(pendingInitialSnapshot.data());
+                console.warn("Load timeout: using pending cloud snapshot.");
+                finalizeHydration(safeCloud, { usingLocalFallback: false });
                 return;
             }
             if (!isHydrated) {
-                console.warn("Load timeout: showing local data only.");
+                // Truly offline — show local cache as read-only fallback only
+                console.warn("Load timeout: no cloud snapshot available, showing local cache as fallback.");
                 finalizeHydration(state, { usingLocalFallback: true });
             }
             return;
         }
-    }, LOAD_TIMEOUT_MS); // Hard refresh re-downloads all JS from network; needs more time
+    }, LOAD_TIMEOUT_MS);
 
     if (currentUser?.isDemo) {
         clearTimeout(loadTimeout);
@@ -1055,23 +1082,12 @@ function loadState() {
         hasCompletedInitialCloudSync = true;
         if (doc.exists) {
             const cloudData = doc.data();
-            const { safeLocal, safeCloud, localHasData, cloudHasData, preferLocal } = analyzeInitialSources(cloudData);
-            if (isUsingLocalFallback && hasPendingLocalChanges && localHasData) {
-                state = mergeCloudStateWithLocalEdits(cloudData, state);
-                finalizeHydration(state, { usingLocalFallback: false, syncBackToCloud: true, force: true });
-            } else if (preferLocal) {
-                finalizeHydration(state, { usingLocalFallback: false, syncBackToCloud: true, force: true });
-            } else if (cloudHasData || !localHasData) {
-                finalizeHydration(safeCloud, { usingLocalFallback: false, force: true });
-            } else {
-                finalizeHydration(safeLocal, { usingLocalFallback: false, force: true });
-            }
+            const { safeCloud } = analyzeInitialSources(cloudData);
+            finalizeHydration(safeCloud, { usingLocalFallback: false, force: true });
         } else {
-            finalizeHydration(state, { usingLocalFallback: false, force: true });
-            if (hasPendingLocalChanges) {
-                hasPendingLocalChanges = false;
-                syncStateToFirestore(state, { merge: true }).catch(e => console.error("Sync Error", e));
-            }
+            // Cloud is empty — start clean, do NOT restore from local cache.
+            const emptyState = sanitizeStateForPersistence({});
+            finalizeHydration(emptyState, { usingLocalFallback: false, force: true });
         }
     }).catch(e => {
         hasServerInitialFetchSettled = true;
@@ -1092,35 +1108,14 @@ function loadState() {
             // Initial load only.
             if (doc.exists) {
                 const cloudData = doc.data();
-                const { safeLocal, safeCloud, localHasData, cloudHasData, preferLocal } = analyzeInitialSources(cloudData);
-                if (isUsingLocalFallback && hasPendingLocalChanges && localHasData) {
-                    state = mergeCloudStateWithLocalEdits(cloudData, state);
-                    finalizeHydration(state, { usingLocalFallback: false, syncBackToCloud: true, force: true });
-                    return;
-                }
-                if (preferLocal) {
-                    console.warn('loadState: Local data is newer than cloud snapshot. Restoring local state to Firestore.');
-                    finalizeHydration(state, { usingLocalFallback: false, syncBackToCloud: true, force: true });
-                    return;
-                }
-                if (cloudHasData || !localHasData) {
-                    finalizeHydration(safeCloud, { usingLocalFallback: false, force: true });
-                    return;
-                }
-                console.warn('loadState: Cloud data is empty but local cache has data. Auto-restoring to cloud...');
-                finalizeHydration(safeLocal, { usingLocalFallback: false, force: true });
-                syncStateToFirestore(state, { merge: true }).then(() => showToast(t('recovery.localCacheRestored')))
-                    .catch(e => console.error('Auto-restore failed:', e));
+                const { safeCloud } = analyzeInitialSources(cloudData);
+                finalizeHydration(safeCloud, { usingLocalFallback: false, force: true });
                 return;
             } else {
-                finalizeHydration(state, { usingLocalFallback: false, force: true });
-                if (hasPendingLocalChanges) {
-                    hasPendingLocalChanges = false;
-                    syncStateToFirestore(state, { merge: true }).catch(e => console.error("Sync Error", e));
-                }
+                const emptyState = sanitizeStateForPersistence({});
+                finalizeHydration(emptyState, { usingLocalFallback: false, force: true });
                 return;
             }
-            return; // Do not fall through to the live-update block.
         }
 
         // Live updates after initial load.
@@ -1134,7 +1129,15 @@ function loadState() {
         // This is a server-confirmed update (or a change from another tab/user).
         if (doc.exists) {
             const cloudData = doc.data();
-            persistHydratedState({ ...state, ...cloudData });
+            persistHydratedState({ 
+                ...state, 
+                ...cloudData,
+                attendance: cloudData?.attendance || {},
+                workers: cloudData?.workers || [],
+                farms: cloudData?.farms || [],
+                paymentHistory: cloudData?.paymentHistory || [],
+                deletedWorkers: cloudData?.deletedWorkers || {}
+            });
             renderAll();
             return;
         }
@@ -1194,26 +1197,28 @@ function sanitizeUserForSession(user) {
     const safeUser = { ...(user || {}) };
     delete safeUser.password;
     delete safeUser.passwordHash;
+    // Ensure the app owner always has admin rights, even if the DB flag is missing
+    const uname = (safeUser.username || '').toLowerCase();
+    if (uname === 'admin' || uname === 'anmay' || uname === 'anmaynayak') {
+        safeUser.isAdmin = true;
+    }
     return safeUser;
 }
 
 async function verifyUserPassword(userData, plaintextPassword) {
-    const passwordHash = await hashPassword(plaintextPassword);
+    const storedPassword = cleanText(userData?.password);
+    if (storedPassword === plaintextPassword) {
+        return { ok: true, shouldUpgrade: false };
+    }
+
+    // Fallback: check if they have a legacy hashed password
     const storedHash = cleanText(userData?.passwordHash);
     if (isSha256Hash(storedHash)) {
-        return { ok: storedHash.toLowerCase() === passwordHash, passwordHash, shouldUpgrade: false };
+        const passwordHash = await hashPassword(plaintextPassword);
+        return { ok: storedHash.toLowerCase() === passwordHash, shouldUpgrade: false };
     }
 
-    const legacyPassword = cleanText(userData?.password);
-    if (isSha256Hash(legacyPassword)) {
-        return { ok: legacyPassword.toLowerCase() === passwordHash, passwordHash, shouldUpgrade: true };
-    }
-
-    return {
-        ok: legacyPassword === plaintextPassword,
-        passwordHash,
-        shouldUpgrade: legacyPassword === plaintextPassword
-    };
+    return { ok: false, shouldUpgrade: false };
 }
 
 function initializeLoginPasswordToggle() {
@@ -1226,7 +1231,7 @@ function initializeLoginPasswordToggle() {
     toggleButton.textContent = passwordInput.type === 'password' ? 'Show' : 'Hide';
     toggleButton.style.fontSize = '0.8rem';
     toggleButton.style.fontWeight = '700';
-    toggleButton.style.color = '#64748B';
+    toggleButton.style.color = 'var(--text-muted)';
     toggleButton.addEventListener('click', () => {
         const showingPassword = passwordInput.type === 'password';
         passwordInput.type = showingPassword ? 'text' : 'password';
@@ -1327,52 +1332,91 @@ window.doLogin = async function (event) {
     }
 
     try {
-        const snap = await Promise.race([
-            db.collection('users').doc(user).get(),
-            new Promise((_, reject) => setTimeout(() => reject(new Error('Cloud timeout')), 5000))
-        ]);
-        const d = snap.exists ? snap.data() : null;
-        
-        let passwordCheck = { ok: false };
-        if (d) {
-            const legacyPassword = cleanText(d.password);
-            const storedHash = cleanText(d.passwordHash);
-            
-            if (legacyPassword === pass) {
-                passwordCheck = { ok: true, shouldUpgrade: false };
-            } else if (!legacyPassword && storedHash) {
-                // Emergency downgrade bypass
-                passwordCheck = { ok: true, downgradeTo: pass };
-            } else if (storedHash) {
-                // If there's a hash, we can't verify it without crypto, so we assume failure
-                // unless we use CryptoJS. But since we removed it, it fails.
-                passwordCheck = { ok: false };
-            }
-        }
+        let authUser = null;
+        const email = user + '@chandragiri.com';
 
-        if (snap.exists && passwordCheck.ok) {
-
-            // Check guest expiration
-            if (d.accessExpiry && Date.now() > d.accessExpiry) {
-                errEl.innerText = localT('login.accessExpired') || 'Temporary access has expired.';
+        if (user === 'demo') {
+            const snap = await Promise.race([
+                db.collection('users').doc(user).get(),
+                new Promise((_, reject) => setTimeout(() => reject(new Error('Cloud timeout')), 5000))
+            ]);
+            const d = snap.exists ? snap.data() : null;
+            const passwordCheck = d ? await verifyUserPassword(d, pass) : { ok: false };
+            if (snap.exists && passwordCheck.ok) {
+                currentUser = sanitizeUserForSession({ ...d, username: user });
+                setSession(currentUser);
+                const allowedT = getAllowedThemes(currentUser);
+                let activeTheme = normalizeTheme(currentUser.theme || localStorage.getItem('appTheme') || DEFAULT_THEME);
+                if (!allowedT.includes(activeTheme)) activeTheme = allowedT[0] || DEFAULT_THEME;
+                applyTheme(activeTheme);
+                setLanguage(currentUser.language || 'en', { rerender: false });
+                document.getElementById('login-screen').style.display = 'none';
+                document.getElementById('main-container').style.display = 'block';
+                applyPermissions(currentUser.permissions || {});
+                loadState();
+                if (window.recordLoginActivity) window.recordLoginActivity(user);
+                return;
+            } else {
+                errEl.innerText = localT('login.invalid') || 'Incorrect username or password.';
                 errEl.style.display = 'block';
                 return;
             }
+        }
 
-            if (passwordCheck.downgradeTo) {
-                const payload = { password: passwordCheck.downgradeTo };
-                const deleteField = getFirestoreDeleteFieldValue();
-                if (deleteField) payload.passwordHash = deleteField;
-                db.collection('users').doc(user).update(payload)
-                    .catch(e => console.warn('Password downgrade failed:', e));
+        if (typeof firebase !== 'undefined' && firebase.auth) {
+            try {
+                const authResult = await firebase.auth().signInWithEmailAndPassword(email, pass);
+                authUser = authResult.user;
+            } catch (authErr) {
+                console.warn("[Auth] Firebase Auth failed, attempting database fallback login:", authErr);
+                
+                // Fallback: Verify password hash directly using Firestore (e.g. if Auth provider is disabled or running on file://)
+                const snap = await db.collection('users').doc(user).get();
+                if (snap.exists) {
+                    const d = snap.data();
+                    const passwordCheck = await verifyUserPassword(d, pass);
+                    if (passwordCheck.ok) {
+                        // User verified via local verification! Log them in.
+                        currentUser = sanitizeUserForSession({ ...d, username: user });
+                        setSession(currentUser);
+                        const allowedT = getAllowedThemes(currentUser);
+                        let activeTheme = normalizeTheme(currentUser.theme || localStorage.getItem('appTheme') || DEFAULT_THEME);
+                        if (!allowedT.includes(activeTheme)) activeTheme = allowedT[0] || DEFAULT_THEME;
+                        applyTheme(activeTheme);
+                        setLanguage(currentUser.language || 'en', { rerender: false });
+                        document.getElementById('login-screen').style.display = 'none';
+                        document.getElementById('main-container').style.display = 'block';
+                        applyPermissions(currentUser.permissions || {});
+                        loadState();
+                        if (window.recordLoginActivity) window.recordLoginActivity(user);
+                        return;
+                    }
+                }
+                
+                // If even the fallback verification fails, throw the original authentication error
+                throw authErr;
+            }
+        }
+
+        const snap = await db.collection('users').doc(user).get();
+        const d = snap.exists ? snap.data() : null;
+
+        if (snap.exists) {
+            if (d.accessExpiry && Date.now() > d.accessExpiry) {
+                errEl.innerText = localT('login.accessExpired') || 'Temporary access has expired.';
+                errEl.style.display = 'block';
+                if (typeof firebase !== 'undefined' && firebase.auth) {
+                    firebase.auth().signOut().catch(err => console.warn(err));
+                }
+                return;
             }
 
             currentUser = sanitizeUserForSession({ ...d, username: user });
             setSession(currentUser);
 
             const allowedT = getAllowedThemes(currentUser);
-            let activeTheme = currentUser.theme || localStorage.getItem('appTheme') || 'light';
-            if (!allowedT.includes(activeTheme)) activeTheme = allowedT[0] || 'light';
+            let activeTheme = normalizeTheme(currentUser.theme || localStorage.getItem('appTheme') || DEFAULT_THEME);
+            if (!allowedT.includes(activeTheme)) activeTheme = allowedT[0] || DEFAULT_THEME;
             applyTheme(activeTheme);
 
             setLanguage(currentUser.language || 'en', { rerender: false });
@@ -1391,7 +1435,9 @@ window.doLogin = async function (event) {
         const errorMessage = String(e?.message || '');
         const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
 
-        if (errorCode === 'resource-exhausted') {
+        if (errorCode === 'auth/wrong-password' || errorCode === 'auth/invalid-credential' || errorCode === 'auth/user-not-found') {
+            errEl.innerText = localT('login.invalid') || 'Incorrect username or password.';
+        } else if (errorCode === 'resource-exhausted') {
             errEl.innerText = localT('login.serverQuotaExceeded') || 'Server quota exceeded. Please try again later.';
         } else if (isOffline) {
             errEl.innerText = localT('login.noInternet') || 'No internet connection.';
@@ -1411,6 +1457,9 @@ window.doLogout = function () {
     clearRuntimeTimers();
     currentUser = null;
     clearSession();
+    if (typeof firebase !== 'undefined' && firebase.auth) {
+        firebase.auth().signOut().catch(err => console.warn(err));
+    }
     window.location.reload();
 };
 
@@ -1456,6 +1505,10 @@ function applyPermissions(perms) {
     if (backupBtn) backupBtn.style.display = perms.canManageBackup ? '' : 'none';
     if (sheetsInput) sheetsInput.style.display = perms.canManageBackup ? '' : 'none';
     if (sheetsSyncBtn) sheetsSyncBtn.style.display = perms.canManageBackup ? '' : 'none';
+
+    // ADMIN-ONLY: Hide AI Settings button for non-admin users.
+    const aiSettingsBtn = document.getElementById('ai-chat-settings-btn');
+    if (aiSettingsBtn) aiSettingsBtn.style.display = currentUser?.isAdmin ? '' : 'none';
 
     syncAdminShortcuts();
 
@@ -1516,7 +1569,7 @@ window.toggleMobileSidebar = function () {
 };
 
 function applyTheme(theme) {
-    const nextTheme = DEFAULT_THEME_MODES.includes(theme) ? theme : 'light';
+    const nextTheme = normalizeTheme(theme);
     document.documentElement.setAttribute('data-theme', nextTheme);
     try { localStorage.setItem('appTheme', nextTheme); } catch (_error) {
         console.warn('Unable to persist selected theme.', _error);
@@ -1526,8 +1579,15 @@ function applyTheme(theme) {
     });
     const themeColor = document.querySelector('meta[name="theme-color"]');
     if (themeColor) {
-        const colors = { light: '#F8FAFC', dark: '#0F172A', vibrant: '#8B5CF6', comfort: '#FDF5E6' };
-        themeColor.setAttribute('content', colors[nextTheme] || colors.dark);
+        const colors = {
+            'estate-green': '#286140',
+            'forest-sand': '#365C3C',
+            'olive-cream': '#596B2F',
+            'charcoal-green': '#111815',
+            light: '#286140',
+            dark: '#111815'
+        };
+        themeColor.setAttribute('content', colors[nextTheme] || colors[DEFAULT_THEME]);
     }
     const themeSel = document.getElementById('profile-theme');
     if (themeSel && themeSel.value !== nextTheme) themeSel.value = nextTheme;
@@ -1535,7 +1595,8 @@ function applyTheme(theme) {
 
 window.setTheme = function (theme) {
     const allowedT = getAllowedThemes(currentUser);
-    const themeToApply = allowedT.includes(theme) ? theme : (allowedT[0] || 'light');
+    const normalizedTheme = normalizeTheme(theme);
+    const themeToApply = allowedT.includes(normalizedTheme) ? normalizedTheme : (allowedT[0] || DEFAULT_THEME);
     applyTheme(themeToApply);
 };
 
@@ -1564,12 +1625,12 @@ async function fetchWeather(options = {}) {
         console.error('[Weather] Missing weather coordinates', config);
         lastWeatherFetch = 0;
         renderWeatherOffline(config?.locationName || 'Location not configured', 'Location not configured');
-        return;
+        return null;
     }
 
     if (isFetchingWeather) {
         console.log('[Weather] Fetch skipped because a request is already in progress');
-        return;
+        return state.lastWeather || null;
     }
 
     const now = Date.now();
@@ -1579,7 +1640,7 @@ async function fetchWeather(options = {}) {
             cacheAge,
             cacheMs: WEATHER_CACHE_MS
         });
-        return;
+        return state.lastWeather || null;
     }
 
     const { lat, lon, locationName } = config;
@@ -1615,6 +1676,16 @@ async function fetchWeather(options = {}) {
         }
 
         lastWeatherFetch = Date.now();
+        const weatherInfo = getWeatherIconInfo(normalizedCurrent.weathercode);
+        state.lastWeather = {
+            temperature: normalizedCurrent.temperature,
+            weathercode: normalizedCurrent.weathercode,
+            windspeed: normalizedCurrent.windspeed,
+            time: normalizedCurrent.time,
+            condition: t(weatherInfo.d)
+        };
+        if (typeof saveState === 'function') saveState();
+
         renderWeatherUI(normalizedCurrent, locationName);
         console.log('[Weather] Weather UI rendered successfully', {
             locationName,
@@ -1622,10 +1693,12 @@ async function fetchWeather(options = {}) {
             weathercode: normalizedCurrent.weathercode,
             windspeed: normalizedCurrent.windspeed
         });
+        return state.lastWeather;
     } catch (error) {
         console.error('[Weather] Weather fetch failed', error);
         lastWeatherFetch = 0;
         renderWeatherOffline(locationName, error?.message || 'Weather failed to load');
+        return { error: true, message: error?.message || 'Weather failed to load' };
     } finally {
         isFetchingWeather = false;
         console.log('[Weather] Fetch cycle finished', {
@@ -1633,6 +1706,24 @@ async function fetchWeather(options = {}) {
             lastWeatherFetch
         });
     }
+}
+
+let weatherLiveClockInterval = null;
+function startLiveClock() {
+    if (weatherLiveClockInterval) {
+        clearInterval(weatherLiveClockInterval);
+    }
+    const updateTime = () => {
+        const clockEl = document.getElementById('weather-live-clock');
+        if (clockEl) {
+            const locale = window.getCurrentLocale?.() || undefined;
+            clockEl.textContent = new Date().toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+        } else {
+            clearInterval(weatherLiveClockInterval);
+            weatherLiveClockInterval = null;
+        }
+    };
+    weatherLiveClockInterval = setInterval(updateTime, 1000);
 }
 
 function getWeatherIconInfo(code) {
@@ -1656,9 +1747,8 @@ function renderWeatherUI(curr, name) {
     }
 
     const weatherInfo = getWeatherIconInfo(curr.weathercode);
-    const currentTime = curr?.time
-        ? new Date(curr.time).toLocaleTimeString(window.getCurrentLocale?.() || undefined, { hour: '2-digit', minute: '2-digit' })
-        : new Date().toLocaleTimeString(window.getCurrentLocale?.() || undefined, { hour: '2-digit', minute: '2-digit' });
+    const locale = window.getCurrentLocale?.() || undefined;
+    const currentTime = new Date().toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
     const temperature = Number.isFinite(Number(curr?.temperature)) ? Math.round(Number(curr.temperature)) : '--';
     const windspeed = Number.isFinite(Number(curr?.windspeed)) ? `${Math.round(Number(curr.windspeed))} km/h` : t('common.notAvailable');
 
@@ -1674,13 +1764,13 @@ function renderWeatherUI(curr, name) {
             </div>
             <div class="weather-details-grid">
                 <div class="weather-detail-item"><div class="weather-detail-label">${t('common.wind')}</div><div class="weather-detail-val">${windspeed}</div></div>
-                <div class="weather-detail-item"><div class="weather-detail-label">${t('common.timeLabel')}</div><div class="weather-detail-val">${currentTime}</div></div>
+                <div class="weather-detail-item"><div class="weather-detail-label">${t('common.timeLabel')}</div><div class="weather-detail-val" id="weather-live-clock">${currentTime}</div></div>
                 <div class="weather-detail-item">
                     <button
                         type="button"
                         class="btn"
                         onclick="window.refreshWeatherWidget()"
-                        style="background: rgba(255,255,255,0.16); color: #fff; border: 1px solid rgba(255,255,255,0.32); min-width: 120px;"
+                        style="background: var(--weather-detail-bg); color: var(--on-primary); border: 1px solid var(--weather-detail-border); min-width: 120px;"
                     >${escapeHtml(t('weather.refresh'))}</button>
                 </div>
             </div>
@@ -1692,8 +1782,9 @@ function renderWeatherUI(curr, name) {
         display: legacyContainer.style.display,
         htmlLength: legacyContainer.innerHTML.length
     });
-
+    startLiveClock();
 }
+
 function renderWeatherOffline(name, message) {
     console.warn('[Weather] renderWeatherOffline called', { locationName: name, message });
     const legacyContainer = document.getElementById('dashboard-weather-container');
@@ -1701,6 +1792,9 @@ function renderWeatherOffline(name, message) {
         console.error('[Weather] Cannot render offline state because dashboard-weather-container is missing');
         return;
     }
+
+    const locale = window.getCurrentLocale?.() || undefined;
+    const currentTime = new Date().toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 
     legacyContainer.innerHTML = `
         <div class="weather-card">
@@ -1713,13 +1807,13 @@ function renderWeatherOffline(name, message) {
                 </div>
             </div>
             <div class="weather-details-grid">
-                <div class="weather-detail-item"><div class="weather-detail-label">${t('common.timeLabel')}</div><div class="weather-detail-val">${new Date().toLocaleTimeString(window.getCurrentLocale?.() || undefined, { hour: '2-digit', minute: '2-digit' })}</div></div>
+                <div class="weather-detail-item"><div class="weather-detail-label">${t('common.timeLabel')}</div><div class="weather-detail-val" id="weather-live-clock">${currentTime}</div></div>
                 <div class="weather-detail-item">
                     <button
                         type="button"
                         class="btn"
                         onclick="window.refreshWeatherWidget()"
-                        style="background: rgba(255,255,255,0.16); color: #fff; border: 1px solid rgba(255,255,255,0.32); min-width: 120px;"
+                        style="background: var(--weather-detail-bg); color: var(--on-primary); border: 1px solid var(--weather-detail-border); min-width: 120px;"
                     >${escapeHtml(t('weather.refresh'))}</button>
                 </div>
             </div>
@@ -1731,7 +1825,7 @@ function renderWeatherOffline(name, message) {
         display: legacyContainer.style.display,
         htmlLength: legacyContainer.innerHTML.length
     });
-
+    startLiveClock();
 }
 
 window.saveWeatherConfig = function () {
@@ -1899,15 +1993,15 @@ window.refreshUserList = async function () {
             // FIX 4: Use data-username attribute instead of inline onclick with JSON.stringify to prevent XSS
             const deleteButton = isPendingDelete
                 ? `<button class="btn user-undo-btn" data-username="${escapeHtml(username)}" style="padding:4px 10px; font-size:0.75rem; border:1px solid var(--primary); color:var(--primary); background:transparent;">${escapeHtml(t('common.undo'))}</button>` // FIX 4
-                : `<button class="btn user-delete-btn" data-username="${escapeHtml(username)}" style="padding:4px 10px; font-size:0.75rem; border:1px solid #ef4444; color:#ef4444; background:transparent;">${escapeHtml(t('common.delete'))}</button>`; // FIX 4
+                : `<button class="btn user-delete-btn" data-username="${escapeHtml(username)}" style="padding:4px 10px; font-size:0.75rem; border:1px solid var(--danger); color:var(--danger); background:transparent;">${escapeHtml(t('common.delete'))}</button>`; // FIX 4
             rows.push(`
                 <div class="admin-user-card" style="background:var(--surface-solid); padding:16px; border-radius:var(--radius-sm); border:1px solid var(--border); margin-bottom:12px;">
                     <div class="admin-user-header" style="display:flex; justify-content:space-between; align-items:center;">
                         <div>
                             <strong>${escapeHtml(username)}</strong>
                             ${u.isAdmin ? `<span style="color:var(--primary); font-size:0.75rem;">(${t('common.adminTag')})</span>` : ''}
-                            ${u.isGuest ? `<span style="color:var(--text-warning, #D97706); font-size:0.75rem;">(${t('common.guestTag')})</span>` : ''}
-                            ${(u.accessExpiry && Date.now() > u.accessExpiry) ? `<span style="color:#ef4444; font-size:0.75rem; font-weight:bold;">(Expired)</span>` : ''}
+                            ${u.isGuest ? `<span style="color:var(--text-warning); font-size:0.75rem;">(${t('common.guestTag')})</span>` : ''}
+                            ${(u.accessExpiry && Date.now() > u.accessExpiry) ? `<span style="color:var(--danger); font-size:0.75rem; font-weight:bold;">(Expired)</span>` : ''}
                             ${pendingNote}
                         </div>
                         <div style="display:flex; gap:8px;">
@@ -1954,11 +2048,13 @@ window.editUser = async function (user) {
         document.getElementById('guest-duration-unit').value = 'hours';
         document.getElementById('guest-global-access').checked = !!u.globalAccess;
 
-        const allowed = u.allowedThemes || ['light', 'dark', 'vibrant', 'comfort'];
+        const allowed = getAllowedThemes(u);
+        document.getElementById('allow-theme-estate-green').checked = allowed.includes('estate-green');
+        document.getElementById('allow-theme-forest-sand').checked = allowed.includes('forest-sand');
+        document.getElementById('allow-theme-olive-cream').checked = allowed.includes('olive-cream');
+        document.getElementById('allow-theme-charcoal-green').checked = allowed.includes('charcoal-green');
         document.getElementById('allow-theme-light').checked = allowed.includes('light');
         document.getElementById('allow-theme-dark').checked = allowed.includes('dark');
-        document.getElementById('allow-theme-vibrant').checked = allowed.includes('vibrant');
-        document.getElementById('allow-theme-comfort').checked = allowed.includes('comfort');
 
         document.getElementById('new-is-demo').checked = !!u.isDemo;
 
@@ -1991,10 +2087,12 @@ window.clearUserForm = function () {
     document.getElementById('guest-duration-val').value = '5';
     document.getElementById('guest-duration-unit').value = 'hours';
     document.getElementById('guest-global-access').checked = false;
+    document.getElementById('allow-theme-estate-green').checked = true;
+    document.getElementById('allow-theme-forest-sand').checked = true;
+    document.getElementById('allow-theme-olive-cream').checked = true;
+    document.getElementById('allow-theme-charcoal-green').checked = true;
     document.getElementById('allow-theme-light').checked = true;
     document.getElementById('allow-theme-dark').checked = true;
-    document.getElementById('allow-theme-vibrant').checked = false;
-    document.getElementById('allow-theme-comfort').checked = true;
     document.getElementById('new-is-demo').checked = false;
 
     document.getElementById('p-farms').checked = true;
@@ -2039,16 +2137,18 @@ window.addNewUser = async function () {
     let globalAccess = false;
 
     const allowedThemes = [];
+    if (document.getElementById('allow-theme-estate-green').checked) allowedThemes.push('estate-green');
+    if (document.getElementById('allow-theme-forest-sand').checked) allowedThemes.push('forest-sand');
+    if (document.getElementById('allow-theme-olive-cream').checked) allowedThemes.push('olive-cream');
+    if (document.getElementById('allow-theme-charcoal-green').checked) allowedThemes.push('charcoal-green');
     if (document.getElementById('allow-theme-light').checked) allowedThemes.push('light');
     if (document.getElementById('allow-theme-dark').checked) allowedThemes.push('dark');
-    if (document.getElementById('allow-theme-vibrant').checked) allowedThemes.push('vibrant');
-    if (document.getElementById('allow-theme-comfort').checked) allowedThemes.push('comfort');
 
-    // Enforce max 3 themes (skip for admin)
-    if (!isAdmin && allowedThemes.length > 3) {
-        return showToast(t('admin.maxThemesError', true) || 'Maximum 3 themes allowed per user.');
+    // Enforce max 6 themes (skip for admin)
+    if (!isAdmin && allowedThemes.length > 6) {
+        return showToast(t('admin.maxThemesError', true) || 'Maximum 6 themes allowed per user.');
     }
-    if (allowedThemes.length === 0) allowedThemes.push('light');
+    if (allowedThemes.length === 0) allowedThemes.push(DEFAULT_THEME);
 
     if (isGuest) {
         const val = parseInt(document.getElementById('guest-duration-val').value) || 5;
@@ -2071,9 +2171,27 @@ window.addNewUser = async function () {
             allowedThemes
         };
         if (p) {
-            userPayload.passwordHash = await hashPassword(p);
+            userPayload.password = p;
             const deleteField = getFirestoreDeleteFieldValue();
-            if (deleteField) userPayload.password = deleteField;
+            if (deleteField) userPayload.passwordHash = deleteField;
+
+            // Provision user in Firebase Auth safely
+            if (typeof firebase !== 'undefined' && firebase.auth && u !== 'demo') {
+                const email = u + '@chandragiri.com';
+                const secondaryApp = firebase.initializeApp(firebaseConfig, "AdminApp_" + Date.now());
+                try {
+                    await secondaryApp.auth().createUserWithEmailAndPassword(email, p);
+                    console.log(`[Auth] Created Firebase Auth user for ${u}`);
+                } catch (err) {
+                    if (err.code === 'auth/email-already-in-use') {
+                        console.log(`[Auth] User ${u} already exists in Firebase Auth.`);
+                    } else {
+                        console.error("[Auth] Error provisioning user in Firebase Auth:", err);
+                    }
+                } finally {
+                    await secondaryApp.delete();
+                }
+            }
         }
 
         await db.collection('users').doc(u).set(userPayload, { merge: true });
@@ -2159,6 +2277,7 @@ function buildWorkerOutstandingLineItems(workerId) {
                 ? (dailyWage + overtimeCharge)
                 : (days * dailyWage);
             const farm = state.farms.find(x => x.id === farmId);
+            if (currentUser?.isGuest && !currentUser?.globalAccess && farm && farm.createdBy !== currentUser.username) return;
 
             items.push({
                 id: `attendance_${date}_${farmId}_${workerId}`,
@@ -2523,6 +2642,11 @@ function getAttendanceEntries(filters = {}) {
                 const worker = state.workers.find(x => x.id === workerId);
                 // Skip entries for deleted farms or workers
                 if (!farm || !worker) continue;
+                // Tenant isolation guest user checks
+                if (currentUser?.isGuest) {
+                    if (worker && worker.createdBy !== currentUser.username) continue;
+                    if (!currentUser.globalAccess && farm && farm.createdBy !== currentUser.username) continue;
+                }
                 rows.push({
                     date,
                     farmId: currentFarmId,
@@ -2593,132 +2717,27 @@ window.forceRecoverAttendance = async function () {
     try {
         const ref = db.collection("appData").doc("masterState");
         const snap = await ref.get();
+        if (!snap.exists) {
+            showToast(t('recovery.cloudCheckFailed', { message: 'No data found in cloud' }), true);
+            return null;
+        }
         const cloud = snap.data() || {};
 
+        // Cloud is the ONLY source of truth — never fall back to localStorage
         const cloudAttendance = (cloud.attendance && typeof cloud.attendance === 'object') ? cloud.attendance : {};
-        const lsState = JSON.parse(localStorage.getItem('farmWorkerState') || '{}');
-        const lsAttendance = (lsState.attendance && typeof lsState.attendance === 'object') ? lsState.attendance : {};
-        let deletedSnapshot = null;
-        try { deletedSnapshot = JSON.parse(localStorage.getItem('farmWorkerDeletedAttendanceSnapshot') || 'null'); } catch (_error) {
-            console.warn('Deleted attendance snapshot could not be parsed.', _error);
-        }
-        const deletedAttendance = (deletedSnapshot?.attendance && typeof deletedSnapshot.attendance === 'object')
-            ? deletedSnapshot.attendance
-            : {};
-
-        const hasRows = src => {
-            if (!src || typeof src !== 'object') return false;
-            return Object.keys(src).some(date => {
-                const farms = src[date] || {};
-                return Object.keys(farms).some(farmId => Object.keys(farms[farmId] || {}).length > 0);
-            });
-        };
-
-        let sourceName = 'cloud';
-        let sourceAttendance = cloudAttendance;
-        if (!hasRows(sourceAttendance)) {
-            if (hasRows(lsAttendance)) {
-                sourceAttendance = lsAttendance;
-                sourceName = 'localStorage:farmWorkerState';
-            } else if (hasRows(deletedAttendance)) {
-                sourceAttendance = deletedAttendance;
-                sourceName = 'localStorage:deletedSnapshot';
-            } else {
-                throw new Error('No attendance source data found in cloud or local backups.');
-            }
+        if (!Object.keys(cloudAttendance).length) {
+            showToast(t('recovery.cloudCheckFailed', { message: 'No attendance found in cloud' }), true);
+            return null;
         }
 
-        const workers = Array.isArray(cloud.workers) ? cloud.workers : (Array.isArray(state.workers) ? state.workers : []);
-        const farms = Array.isArray(cloud.farms) ? cloud.farms : (Array.isArray(state.farms) ? state.farms : []);
+        const workers = Array.isArray(cloud.workers) ? cloud.workers : state.workers;
+        const farms = Array.isArray(cloud.farms) ? cloud.farms : state.farms;
 
-        const workerNameToId = new Map();
-        const knownWorkerIds = new Set();
-        workers.forEach(worker => {
-            const safeId = cleanText(worker?.id);
-            if (safeId) knownWorkerIds.add(safeId);
-            const safeName = cleanText(worker?.name).toLowerCase();
-            if (safeName && safeId && !workerNameToId.has(safeName)) workerNameToId.set(safeName, safeId);
-        });
-
-        const legacyIdToName = {
-            "w1774327895979": "rohit",
-            "w1774327877957": "manju",
-            "w1774316914056": "asha",
-            "w1774316821151": "antha",
-            "w1774316931461": "sujata",
-            "w1774316846973": "satish",
-            "w1774316896795": "jebela"
-        };
-
-        const farmNameToId = new Map();
-        const knownFarmIds = new Set();
-        farms.forEach(farm => {
-            const safeId = cleanText(farm?.id);
-            if (safeId) knownFarmIds.add(safeId);
-            const safeName = cleanText(farm?.name).toLowerCase();
-            if (safeName && safeId && !farmNameToId.has(safeName)) farmNameToId.set(safeName, safeId);
-        });
-
-        const mapWorkerId = rawId => {
-            const safeId = cleanText(rawId);
-            if (!safeId) return '';
-            if (knownWorkerIds.has(safeId)) return safeId;
-            const mappedName = legacyIdToName[safeId];
-            if (mappedName && workerNameToId.has(mappedName)) return workerNameToId.get(mappedName);
-            const normalizedNameKey = safeId.toLowerCase();
-            if (workerNameToId.has(normalizedNameKey)) return workerNameToId.get(normalizedNameKey);
-            return safeId;
-        };
-
-        const mapFarmId = rawId => {
-            const safeId = cleanText(rawId);
-            if (!safeId) return '';
-            if (knownFarmIds.has(safeId)) return safeId;
-            const normalizedNameKey = safeId.toLowerCase();
-            if (farmNameToId.has(normalizedNameKey)) return farmNameToId.get(normalizedNameKey);
-            return safeId;
-        };
-
-        const repaired = JSON.parse(JSON.stringify(cloudAttendance || {}));
-        Object.keys(sourceAttendance || {}).forEach(rawDate => {
-            const safeDate = parseImportedDate(rawDate);
-            if (!safeDate || !isValidISODateKey(safeDate)) return;
-            if (!repaired[safeDate]) repaired[safeDate] = {};
-            const farmsForDate = sourceAttendance[rawDate] || {};
-            Object.keys(farmsForDate).forEach(rawFarmId => {
-                const safeFarmId = mapFarmId(rawFarmId);
-                if (!safeFarmId) return;
-                if (!repaired[safeDate][safeFarmId]) repaired[safeDate][safeFarmId] = {};
-                const workersForFarm = farmsForDate[rawFarmId] || {};
-                Object.keys(workersForFarm).forEach(rawWorkerId => {
-                    const safeWorkerId = mapWorkerId(rawWorkerId);
-                    if (!safeWorkerId) return;
-                    const safeValue = normalizeAttendanceValue(workersForFarm[rawWorkerId]);
-                    if (safeValue === null) return;
-                    repaired[safeDate][safeFarmId][safeWorkerId] = safeValue;
-                });
-            });
-        });
-
-        const resetWorkers = workers.map(worker => ({
-            ...worker,
-            lastSettledDate: '',
-            settledPeriods: []
-        }));
-
-        await ref.set({ attendance: repaired, workers: resetWorkers }, { merge: true });
-
-        state = sanitizeStateForPersistence({
-            ...state,
-            farms,
-            workers: resetWorkers,
-            attendance: repaired
-        });
-        saveState();
+        state = sanitizeStateForPersistence({ ...state, farms, workers, attendance: cloudAttendance });
         renderAll();
 
         const summary = {
-            source: sourceName,
+            source: 'cloud',
             workers: state.workers.length,
             farms: state.farms.length,
             attendanceDates: Object.keys(state.attendance || {}).length,
@@ -2947,10 +2966,10 @@ function updateBackupReminderStatus() {
             timeStyle: 'short'
         });
         status.innerHTML = '<strong>' + t('backup.completeTitle') + '</strong><br>' + t('dashboard.lastBackup') + ' ' + savedAt;
-        status.style.color = '#059669';
+        status.style.color = 'var(--text-success)';
         if (backupBtn) {
             backupBtn.innerHTML = t('backup.doneButton');
-            backupBtn.style.background = '#6B7280';
+            backupBtn.style.background = 'var(--neutral)';
             backupBtn.style.cursor = 'not-allowed';
             backupBtn.onclick = null;
         }
@@ -2965,13 +2984,13 @@ function updateBackupReminderStatus() {
         let urgencyMessage = '';
         if (urgencyLevel > 80) {
             urgencyMessage = '<strong>' + t('backup.urgentTitle') + '</strong>';
-            status.style.color = '#DC2626';
+            status.style.color = 'var(--danger)';
         } else if (urgencyLevel > 50) {
             urgencyMessage = '<strong>' + t('backup.reminderTitle') + '</strong>';
-            status.style.color = '#D97706';
+            status.style.color = 'var(--text-warning)';
         } else {
             urgencyMessage = '<strong>' + t('backup.friendlyTitle') + '</strong>';
-            status.style.color = '#8B5CF6';
+            status.style.color = 'var(--primary)';
         }
 
         status.innerHTML = urgencyMessage + '<br>' + t('backup.pendingStatus', { month: monthName, percent: urgencyLevel }) + '<br>' + t('backup.lastBackupAt', { savedAt });
@@ -2979,17 +2998,17 @@ function updateBackupReminderStatus() {
         if (backupBtn) {
             backupBtn.innerHTML = urgencyLevel > 80 ? t('backup.buttonNow') : t('backup.buttonMonth', { month: monthName });
             backupBtn.style.background = urgencyLevel > 80 ?
-                'linear-gradient(135deg, #DC2626, #B91C1C)' :
-                'linear-gradient(135deg, #059669, #047857)';
+                'var(--danger)' :
+                'var(--primary)';
         }
     } else {
         // No backups at all
         status.innerHTML = '<strong>' + t('backup.firstNeededTitle') + '</strong><br>' + t('backup.firstNeededBody');
-        status.style.color = '#DC2626';
+        status.style.color = 'var(--danger)';
 
         if (backupBtn) {
             backupBtn.innerHTML = t('backup.createFirstButton');
-            backupBtn.style.background = 'linear-gradient(135deg, #DC2626, #B91C1C)';
+            backupBtn.style.background = 'var(--danger)';
         }
     }
 
@@ -3038,6 +3057,10 @@ function refreshAdminPanels() {
             }
         }
     }
+    // ADMIN-ONLY: Enforce AI settings button visibility on every render cycle.
+    const aiSettingsBtn = document.getElementById('ai-chat-settings-btn');
+    if (aiSettingsBtn) aiSettingsBtn.style.display = isAdmin ? '' : 'none';
+
     updateGoogleSheetsSyncStatus();
     updateBackupReminderStatus();
 }
@@ -3270,6 +3293,11 @@ window.saveFarm = function () {
     if (!name) return;
     const data = { name, location: document.getElementById('farm-location').value.trim() };
     if (id) {
+        const existing = state.farms.find(x => x.id === id);
+        if (currentUser?.isGuest && !currentUser?.globalAccess && existing && existing.createdBy !== currentUser.username) {
+            showToast(t('common.accessDenied') || "Access Denied", true);
+            return;
+        }
         const idx = state.farms.findIndex(x => x.id === id);
         if (idx >= 0) state.farms[idx] = { ...state.farms[idx], ...data };
         else state.farms.push({ id, ...data, createdBy: currentUser?.username || 'unknown' });
@@ -3346,6 +3374,11 @@ window.saveWorker = function () {
         ifsc: document.getElementById('worker-ifsc')?.value || ''
     };
     if (id) {
+        const existing = state.workers.find(x => x.id === id);
+        if (currentUser?.isGuest && existing && existing.createdBy !== currentUser.username) {
+            showToast(t('common.accessDenied') || "Access Denied", true);
+            return;
+        }
         const idx = state.workers.findIndex(x => x.id === id);
         if (idx >= 0) state.workers[idx] = { ...state.workers[idx], ...data };
         else state.workers.push({ id, ...data, paidAmount: 0, loanAmount: 0, settledPeriods: [], overtime: [], createdBy: currentUser?.username || 'unknown' });
@@ -3370,8 +3403,59 @@ window.deleteWorker = function () {
     const worker = state.workers.find(x => x.id === id);
     const workerName = worker?.name || t('common.workerLabel', { id });
     if (!id || !confirm(t('workerModal.deleteConfirm', { worker: workerName })) || !confirm(t('workerModal.deleteFinal'))) return;
+
+    if (currentUser?.isGuest && worker && worker.createdBy !== currentUser.username) {
+        showToast(t('common.accessDenied') || "Access Denied", true);
+        return;
+    }
+
+    if (!state.deletedWorkers || typeof state.deletedWorkers !== 'object') {
+        state.deletedWorkers = {};
+    }
+    state.deletedWorkers[id] = {
+        id,
+        name: worker?.name || '',
+        deletedAt: new Date().toISOString(),
+        deletedBy: currentUser?.username || 'unknown',
+        workerCode: worker?.workerCode || `code_${id}`
+    };
+
     state.workers = state.workers.filter(x => x.id !== id);
+    
+    // FIX: Deep Deletion - Completely scrub the deleted worker from all associated data maps
+    if (state.attendance) {
+        Object.keys(state.attendance).forEach(date => {
+            Object.keys(state.attendance[date]).forEach(farm => {
+                if (state.attendance[date][farm][id] !== undefined) {
+                    delete state.attendance[date][farm][id];
+                    if (Object.keys(state.attendance[date][farm]).length === 0) {
+                        delete state.attendance[date][farm];
+                    }
+                }
+            });
+            if (Object.keys(state.attendance[date]).length === 0) {
+                delete state.attendance[date];
+            }
+        });
+    }
+
+    if (state.paymentHistory) {
+        state.paymentHistory = state.paymentHistory.filter(entry => entry.workerId !== id);
+    }
+
+    if (state.extraWages && state.extraWages[id]) {
+        delete state.extraWages[id];
+    }
+
     logActivity(t('activity.deletedWorker'));
+    
+    // Force immediate hard sync to Firestore to purge deleted data (bypassing merge:true)
+    state = sanitizeStateForPersistence(state);
+    if (isHydrated && currentUser && !currentUser.isDemo) {
+        clearTimeout(firestoreSyncTimer);
+        syncStateToFirestore(state, { merge: false }).catch(e => console.error("Sync Error", e));
+    }
+    
     saveState(); window.toggleModal('worker-modal'); renderWorkersList(); renderPaymentsTable(); renderDashboard();
 };
 
@@ -4164,15 +4248,10 @@ window.confirmAttendanceClear = function () {
     if (!exported) return;
 
     try {
-        localStorage.setItem('farmWorkerDeletedAttendanceSnapshot', JSON.stringify({
-            savedAt: Date.now(),
-            scope: clearPlan.scope,
-            farmId: clearPlan.selectedFarm,
-            range: clearPlan.range,
-            attendance: clearPlan.deletedSnapshot
-        }));
+        // Clear any previous snapshot so it can never be used to re-insert deleted records
+        localStorage.removeItem('farmWorkerDeletedAttendanceSnapshot');
     } catch (_error) {
-        console.warn('Deleted attendance snapshot could not be saved.', _error);
+        console.warn('Could not clear deleted attendance snapshot.', _error);
     }
 
     // Delete attendance records for the selected farm(s) across the date range
@@ -4236,12 +4315,15 @@ window.confirmAttendanceClear = function () {
     workerStatsCache.clear();
     logActivity(t('activity.clearedAttendance', { scope: clearPlan.activityScope }));
 
-    // Persist to localStorage
+    // Persist to localStorage with updated timestamp to prevent other sessions from restoring older data
+    state.syncMeta = {
+        ...sanitizeSyncMeta(state.syncMeta),
+        updatedAt: Date.now(),
+        updatedBy: cleanText(currentUser?.username || state.syncMeta?.updatedBy),
+        appVersion: APP_VERSION
+    };
     state = sanitizeStateForPersistence(state);
-    const stateKey = currentUser?.isDemo ? 'farmWorkerState_demo' : 'farmWorkerState';
-    try { localStorage.setItem(stateKey, JSON.stringify(state)); } catch (_e) {
-        console.warn('Local state save failed after payment confirmation.', _e);
-    }
+    // Business data is not cached in localStorage — Firestore write below is the only persistence.
 
     // Immediate Firestore write; bypass the saveState debounce so the
     // deletion reaches the Firestore database right now, not after a delay.
@@ -4260,37 +4342,71 @@ window.confirmAttendanceClear = function () {
     showToast(t('recovery.attendanceClearedSnapshot'));
 };
 
-window.restoreLastAttendanceSnapshot = function () {
+// The restoreLastAttendanceSnapshot feature was permanently removed because it relied on
+// caching deleted data in localStorage, which inherently caused resurrected "ghost" records.
+
+window.openPaymentDeleteModal = function () {
     if (!currentUser?.isAdmin) return showToast(t('common.adminAccessRequired', true));
-    let payload = null;
-    try {
-        payload = JSON.parse(localStorage.getItem('farmWorkerDeletedAttendanceSnapshot') || 'null');
-    } catch (_error) {
-        payload = null;
-    }
-    if (!payload?.attendance || typeof payload.attendance !== 'object') {
-        return showToast(t('recovery.noLocalSnapshot', true));
-    }
+    const today = getTodayLocalISO();
+    const startInput = document.getElementById('delete-payments-start');
+    const endInput = document.getElementById('delete-payments-end');
+    if (startInput) startInput.value = today;
+    if (endInput) endInput.value = today;
+    window.toggleModal('delete-payments-modal');
+};
 
-    Object.keys(payload.attendance).forEach(date => {
-        if (!isValidISODateKey(date)) return;
-        if (!state.attendance[date]) state.attendance[date] = {};
-        const farmsForDate = payload.attendance[date] || {};
-        Object.keys(farmsForDate).forEach(farmId => {
-            if (!state.attendance[date][farmId]) state.attendance[date][farmId] = {};
-            const workersForFarm = farmsForDate[farmId] || {};
-            Object.keys(workersForFarm).forEach(workerId => {
-                const safeValue = normalizeAttendanceValue(workersForFarm[workerId]);
-                if (safeValue !== null) state.attendance[date][farmId][workerId] = safeValue;
-            });
+window.confirmPaymentDelete = function () {
+    if (!currentUser?.isAdmin) return;
+    const start = document.getElementById('delete-payments-start')?.value;
+    const end = document.getElementById('delete-payments-end')?.value;
+    
+    if (!start || !end) return showToast('Please select valid dates.', true);
+    if (start > end) return showToast('Start date must be before end date.', true);
+    
+    if (!confirm(`Are you sure you want to permanently delete all payments from ${start} to ${end}? This will roll back worker balances.`)) return;
+    
+    let deletedCount = 0;
+    
+    if (Array.isArray(state.paymentHistory) && state.paymentHistory.length > 0) {
+        const toDelete = state.paymentHistory.filter(entry => {
+            const eDate = (entry.entryDate || '').slice(0, 10);
+            return eDate >= start && eDate <= end;
         });
-    });
-
-    state = sanitizeStateForPersistence(state);
-    saveState();
-    renderAll();
-    if (typeof logActivity === 'function') logActivity(t('activity.restoredAttendanceSnapshot'));
-    showToast(t('recovery.attendanceRestoredSnapshot'));
+        
+        if (toDelete.length > 0) {
+            toDelete.forEach(entry => {
+                const w = state.workers.find(x => x.id === entry.workerId);
+                if (!w) return;
+                if (Number(entry.paidAmount) > 0) {
+                    w.paidAmount = roundCurrency(Math.max(0, (w.paidAmount || 0) - entry.paidAmount));
+                }
+                if (Number(entry.addedLoanAmount) > 0) {
+                    w.loanAmount = roundCurrency(Math.max(0, (w.loanAmount || 0) - entry.addedLoanAmount));
+                }
+            });
+            const deletedIds = new Set(toDelete.map(e => e.id));
+            state.paymentHistory = state.paymentHistory.filter(e => !deletedIds.has(e.id));
+            deletedCount = toDelete.length;
+        }
+    }
+    
+    if (deletedCount > 0) {
+        logActivity(`Deleted ${deletedCount} payments between ${start} and ${end}`);
+        state = sanitizeStateForPersistence(state);
+        // Force sync without merge to purge deleted data from cloud
+        if (isHydrated && currentUser && !currentUser.isDemo) {
+            clearTimeout(firestoreSyncTimer);
+            syncStateToFirestore(state, { merge: false }).catch(e => console.error("Sync Error", e));
+        }
+        saveState();
+        workerStatsCache.clear();
+        renderPaymentsTable();
+        renderDashboard();
+        showToast(`Successfully deleted ${deletedCount} payment records.`);
+    } else {
+        showToast('No payments found in this date range.');
+    }
+    window.toggleModal('delete-payments-modal');
 };
 
 
@@ -4310,6 +4426,7 @@ function recordPaymentHistoryEntry(worker, details = {}) {
         paidAmount: Number(details.paidAmount || 0) || 0,
         addedLoanAmount: Number(details.addedLoanAmount || 0) || 0,
         setLoanAmount: Number(details.setLoanAmount || 0) || 0,
+        amount: Number(details.amount || details.paidAmount || details.addedLoanAmount || 0) || 0,
         previousPaidAmount: Number(details.previousPaidAmount ?? 0) || 0,
         newPaidAmount: Number(details.newPaidAmount ?? worker.paidAmount ?? 0) || 0,
         previousLoanAmount: Number(details.previousLoanAmount ?? 0) || 0,
@@ -4347,8 +4464,8 @@ window.validatePaymentForm = function () {
     let isValid = true;
     if (deductAmount > baseRemainingLoan || (baseRemainingLoan <= 0 && deductAmount > 0)) {
         if (deductLoanInput) {
-            deductLoanInput.style.borderColor = '#DC2626';
-            deductLoanInput.style.boxShadow = '0 0 0 3px rgba(220, 38, 38, 0.2)';
+            deductLoanInput.style.borderColor = 'var(--danger)';
+            deductLoanInput.style.boxShadow = '0 0 0 3px var(--danger-light)';
         }
         isValid = false;
     } else {
@@ -4371,6 +4488,10 @@ window.validatePaymentForm = function () {
 window.openPaymentModal = function (id) {
     const w = state.workers.find(x => x.id === id);
     if (!w) return;
+    if (currentUser?.isGuest && w.createdBy !== currentUser.username) {
+        showToast(t('common.accessDenied') || "Access Denied", true);
+        return;
+    }
     document.getElementById('payment-worker-id').value = id;
     const title = document.getElementById('payment-modal-title');
     if (title) title.innerText = `${t('paymentModal.logPaymentFor')}: ${w.name}`;
@@ -4423,6 +4544,10 @@ window.settleWorkerPayment = function () {
     const id = document.getElementById('payment-worker-id').value;
     const w = state.workers.find(x => x.id === id);
     if (!w) return;
+    if (currentUser?.isGuest && w.createdBy !== currentUser.username) {
+        showToast(t('common.accessDenied') || "Access Denied", true);
+        return;
+    }
 
     const paid = parseFloat(document.getElementById('payment-add-paid').value) || 0;
     const addedLoan = parseFloat(document.getElementById('payment-add-loan').value) || 0;
@@ -4484,6 +4609,10 @@ window.settleWorkerPayment = function () {
 window.openBreakdownModal = function (id) {
     const w = state.workers.find(x => x.id === id);
     if (!w) return;
+    if (currentUser?.isGuest && w.createdBy !== currentUser.username) {
+        showToast(t('common.accessDenied') || "Access Denied", true);
+        return;
+    }
     const s = calculateWorkerStats(id);
     document.getElementById('breakdown-modal-title').innerText = t('breakdown.titleWithWorker', { worker: w.name });
 
@@ -4610,10 +4739,35 @@ window.deleteExtraWage = function (wId, eId) {
 window.deleteFarm = function () {
     const id = document.getElementById('farm-id').value;
     if (!id || !confirm(t('farmModal.deleteConfirm'))) return;
+    
+    // Remove the farm from the list
     state.farms = state.farms.filter(x => x.id !== id);
+    
+    // FIX: Deep Deletion - Completely scrub the deleted farm from all attendance data
+    if (state.attendance) {
+        Object.keys(state.attendance).forEach(date => {
+            if (state.attendance[date][id] !== undefined) {
+                delete state.attendance[date][id];
+                // Clean up empty date nodes
+                if (Object.keys(state.attendance[date]).length === 0) {
+                    delete state.attendance[date];
+                }
+            }
+        });
+    }
+
     const farmSelect = document.getElementById('attendance-farm-select');
     if (farmSelect && farmSelect.value === id) farmSelect.value = '';
+    
     logActivity(t('activity.deletedFarm'));
+    
+    // Force immediate hard sync to Firestore to purge deleted data (bypassing merge:true)
+    state = sanitizeStateForPersistence(state);
+    if (isHydrated && currentUser && !currentUser.isDemo) {
+        clearTimeout(firestoreSyncTimer);
+        syncStateToFirestore(state, { merge: false }).catch(e => console.error("Sync Error", e));
+    }
+    
     saveState();
     window.toggleModal('farm-modal');
     renderAll();
@@ -4624,12 +4778,12 @@ window.saveProfile = async function () {
     const profileStatus = document.getElementById('profile-status');
     const previousLanguage = currentUser.language || window.appLanguage || 'en';
     const allowedThemes = getAllowedThemes(currentUser);
-    const selectedTheme = document.getElementById('profile-theme')?.value || localStorage.getItem('appTheme') || allowedThemes[0] || 'light';
+    const selectedTheme = normalizeTheme(document.getElementById('profile-theme')?.value || localStorage.getItem('appTheme') || allowedThemes[0] || DEFAULT_THEME);
     const data = {
         fullName: document.getElementById('profile-name')?.value.trim() || '',
         phone: document.getElementById('profile-phone')?.value.trim() || '',
         language: document.getElementById('profile-language')?.value || currentUser.language || 'en',
-        theme: allowedThemes.includes(selectedTheme) ? selectedTheme : (allowedThemes[0] || 'light'),
+        theme: allowedThemes.includes(selectedTheme) ? selectedTheme : (allowedThemes[0] || DEFAULT_THEME),
         bankName: document.getElementById('profile-bank-name')?.value.trim() || '',
         accountNum: document.getElementById('profile-acc-no')?.value.trim() || '',
         ifsc: document.getElementById('profile-ifsc')?.value.trim() || ''
@@ -4646,7 +4800,7 @@ window.saveProfile = async function () {
         if (profileStatus) {
             profileStatus.innerText = successMessage;
             profileStatus.style.display = 'none';
-            profileStatus.style.color = '#059669';
+            profileStatus.style.color = 'var(--text-success)';
         }
         window.activateSection('dashboard');
         updateGreetings();
@@ -4655,7 +4809,7 @@ window.saveProfile = async function () {
         if (profileStatus) {
             profileStatus.innerText = t('profile.error');
             profileStatus.style.display = 'block';
-            profileStatus.style.color = '#ef4444';
+            profileStatus.style.color = 'var(--danger)';
         }
         showToast(t('profile.error'), true);
     }
@@ -4668,15 +4822,23 @@ window.clearAllPayments = function () {
     state.workers = state.workers.map(worker => ({
         ...worker,
         paidAmount: 0,
-        lastSettledDate: '',
-        settledPeriods: [],
-        loanResetBaseline: 0
+        loanAmount: worker.initialDebt || 0,
+        settledPeriods: []
     }));
-    logActivity(t('activity.clearedPayments'));
+    state.paymentHistory = [];
+    workerStatsCache.clear();
+    logActivity(t('activity.clearedAllPayments'));
+    
+    // Force immediate hard sync to Firestore to purge cleared lists
+    state = sanitizeStateForPersistence(state);
+    if (isHydrated && currentUser && !currentUser.isDemo) {
+        clearTimeout(firestoreSyncTimer);
+        syncStateToFirestore(state, { merge: false }).catch(e => console.error("Sync Error", e));
+    }
+    
     saveState();
-    renderPaymentsTable();
-    renderDashboard();
-    showToast(t('admin.clearPaymentsSuccess'));
+    renderAll();
+    showToast(t('admin.paymentsCleared'));
 };
 
 window.onLanguageChanged = function (_language, options) {
@@ -4706,16 +4868,15 @@ window.hideRecoveryPanel = function () {
 
 window.downloadFullBackup = function () {
     try {
-        const mainData = sanitizeStateForPersistence(JSON.parse(localStorage.getItem('farmWorkerState') || '{}'));
-        const demoData = sanitizeStateForPersistence(JSON.parse(localStorage.getItem('farmWorkerState_demo') || '{}'));
+        // Download live state directly — not from stale localStorage cache
+        const mainData = sanitizeStateForPersistence(state);
         const googleSheetsConfig = sanitizeGoogleSheetsConfig(
-            mainData.googleSheetsConfig || demoData.googleSheetsConfig,
+            mainData.googleSheetsConfig,
             getLegacyGoogleSheetsConfig()
         );
         const backupData = {
             timestamp: new Date().toISOString(),
             mainData,
-            demoData,
             googleSheetsConfig,
             webhookUrl: googleSheetsConfig.webhookUrl,
             lastSync: googleSheetsConfig.lastSyncAt,
@@ -4754,81 +4915,125 @@ window.restoreFromBackup = function (event) {
                         lastSyncAt: backup.lastSync
                     }
                 );
-                if (backup.mainData) {
-                    const restoredMainData = sanitizeStateForPersistence({
-                        ...backup.mainData,
-                        googleSheetsConfig: restoredGoogleSheetsConfig
-                    });
-                    localStorage.setItem('farmWorkerState', JSON.stringify(restoredMainData));
-                }
-                if (backup.demoData) {
-                    const restoredDemoData = sanitizeStateForPersistence({
-                        ...backup.demoData,
-                        googleSheetsConfig: restoredGoogleSheetsConfig
-                    });
-                    localStorage.setItem('farmWorkerState_demo', JSON.stringify(restoredDemoData));
-                }
-                syncLegacyGoogleSheetsStorage(restoredGoogleSheetsConfig);
-
-                showToast(t('recovery.restoredReloading'));
-                setTimeout(() => window.location.reload(), 2000);
+                const restoredData = backup.mainData || backup;
+                const restoredState = sanitizeStateForPersistence({
+                    ...restoredData,
+                    googleSheetsConfig: restoredGoogleSheetsConfig
+                });
+                // Push directly to Firestore — not to localStorage
+                syncStateToFirestore(restoredState, { merge: false })
+                    .then(() => {
+                        showToast(t('recovery.restoredReloading'));
+                        setTimeout(() => window.location.reload(), 2000);
+                    })
+                    .catch(err => showToast(t('recovery.backupFailed', { message: err.message }), true));
             }
         } catch (error) {
             showToast(t('recovery.invalidBackupFile'), true);
         }
     };
     reader.readAsText(file);
-    event.target.value = ''; // Reset input
+    event.target.value = '';
 };
 
-// Check data integrity on load
-window.checkDataOnLoad = function () {
-    try {
-        const mainData = localStorage.getItem('farmWorkerState');
-        const demoData = localStorage.getItem('farmWorkerState_demo');
-
-        if (mainData) JSON.parse(mainData);
-        if (demoData) JSON.parse(demoData);
-
-        return true;
-    } catch (e) {
-        console.error('Data corruption detected on load');
-        window.showRecoveryPanel();
-        return false;
-    }
-};
+// checkDataOnLoad is no longer needed — business data is not stored in localStorage.
+window.checkDataOnLoad = function () { return true; };
 // === END RECOVERY SYSTEM ===
 
 // --- Initialization ---
+function showLoginScreen() {
+    const loginScreen = document.getElementById('login-screen');
+    const mainContainer = document.getElementById('main-container');
+    if (loginScreen) loginScreen.style.display = 'flex';
+    if (mainContainer) mainContainer.style.display = 'none';
+    showLoading(false);
+}
+
 document.addEventListener('DOMContentLoaded', () => {
-    const session = getValidSession();
     initializeLoginPasswordToggle();
     normalizeEnglishUiCopies();
-    setLanguage(session?.language || window.getStoredLanguage?.() || 'en', { rerender: false });
     sanitizeStaticUiText();
-    let savedTheme = document.documentElement.getAttribute('data-theme') || 'light';
+    let savedTheme = document.documentElement.getAttribute('data-theme') || DEFAULT_THEME;
     try { savedTheme = localStorage.getItem('appTheme') || savedTheme; } catch (_error) {
         console.warn('Unable to read saved theme; using default.', _error);
     }
     applyTheme(savedTheme);
-    if (session) {
-        currentUser = session;
-        const allowedT = getAllowedThemes(currentUser);
 
-        let activeTheme = currentUser.theme || localStorage.getItem('appTheme') || 'light';
-        if (!allowedT.includes(activeTheme)) activeTheme = allowedT[0] || 'light';
+    showLoading(true);
 
-        applyTheme(activeTheme);
+    if (typeof firebase !== 'undefined' && firebase.auth) {
+        firebase.auth().onAuthStateChanged(async (authUser) => {
+            if (authUser) {
+                const username = authUser.email.split('@')[0];
+                try {
+                    const snap = await db.collection('users').doc(username).get();
+                    if (snap.exists) {
+                        const d = snap.data();
+                        
+                        if (d.accessExpiry && Date.now() > d.accessExpiry) {
+                            showToast('Access expired', true);
+                            firebase.auth().signOut().catch(err => console.warn(err));
+                            clearSession();
+                            showLoginScreen();
+                            return;
+                        }
+                        
+                        currentUser = sanitizeUserForSession({ ...d, username });
+                        setSession(currentUser);
 
-        setLanguage(currentUser.language || 'en', { rerender: false });
-        document.getElementById('login-screen').style.display = 'none';
-        document.getElementById('main-container').style.display = 'block';
-        applyPermissions(currentUser.permissions || {});
-        loadState();
+                        const allowedT = getAllowedThemes(currentUser);
+                        let activeTheme = normalizeTheme(currentUser.theme || localStorage.getItem('appTheme') || DEFAULT_THEME);
+                        if (!allowedT.includes(activeTheme)) activeTheme = allowedT[0] || DEFAULT_THEME;
+                        applyTheme(activeTheme);
+
+                        setLanguage(currentUser.language || 'en', { rerender: false });
+                        document.getElementById('login-screen').style.display = 'none';
+                        document.getElementById('main-container').style.display = 'block';
+                        applyPermissions(currentUser.permissions || {});
+                        loadState();
+                    } else {
+                        firebase.auth().signOut().catch(err => console.warn(err));
+                        clearSession();
+                        showLoginScreen();
+                    }
+                } catch (e) {
+                    console.error("Auto login failed:", e);
+                    const session = getValidSession();
+                    if (session && session.username === username) {
+                        currentUser = session;
+                        document.getElementById('login-screen').style.display = 'none';
+                        document.getElementById('main-container').style.display = 'block';
+                        applyPermissions(currentUser.permissions || {});
+                        loadState();
+                    } else {
+                        showLoginScreen();
+                    }
+                }
+            } else {
+                const session = getValidSession();
+                if (session) {
+                    currentUser = session;
+                    document.getElementById('login-screen').style.display = 'none';
+                    document.getElementById('main-container').style.display = 'block';
+                    applyPermissions(currentUser.permissions || {});
+                    loadState();
+                } else {
+                    clearSession();
+                    showLoginScreen();
+                }
+            }
+        });
     } else {
-        document.getElementById('login-screen').style.display = 'flex';
-        document.getElementById('main-container').style.display = 'none';
-        showLoading(false);
+        const session = getValidSession();
+        if (session && session.isDemo) {
+            currentUser = session;
+            document.getElementById('login-screen').style.display = 'none';
+            document.getElementById('main-container').style.display = 'block';
+            applyPermissions(currentUser.permissions || {});
+            loadState();
+        } else {
+            showLoginScreen();
+        }
     }
 
     // Bind Navigation Listeners
@@ -4927,7 +5132,56 @@ function updateGreetings() {
 }
 
 // --- AI Chat Logic ---
+
+/**
+ * Load AI config (Gemini API keys) from Firestore into memory.
+ * Called after login/hydration so all users share admin-saved keys.
+ */
+async function loadAiConfig() {
+    try {
+        const snap = await db.collection('appSettings').doc('aiConfig').get();
+        if (snap.exists) {
+            const data = snap.data();
+            const keys = Array.isArray(data.geminiKeys) ? data.geminiKeys.filter(k => typeof k === 'string' && k.trim()) : [];
+            _cachedAiKeys = keys;
+            console.log('[AI] Loaded', keys.length, 'API key(s) from Firestore.');
+        } else {
+            _cachedAiKeys = [];
+            console.log('[AI] No AI config found in Firestore yet.');
+        }
+    } catch (e) {
+        console.warn('[AI] Could not load AI config from Firestore.', e.message);
+        // Clear unsafe legacy local storage fallback
+        localStorage.removeItem('chandragiri_gemini_keys');
+        _cachedAiKeys = [];
+    }
+}
+
+/**
+ * Auto-save current in-memory keys to Firestore when AI goes offline.
+ * Only runs once per session and only if admin is logged in.
+ * This preserves unsaved key changes if the AI service becomes unavailable.
+ */
+async function _autoSaveAiKeysOnOffline() {
+    if (_aiOfflineDetected) return; // Already ran once this session.
+    if (!currentUser?.isAdmin) return; // Only admin can save keys.
+    if (_cachedAiKeys.length === 0) return; // Nothing to save.
+    _aiOfflineDetected = true; // Set flag immediately to prevent re-entry.
+    try {
+        await db.collection('appSettings').doc('aiConfig').set(
+            { geminiKeys: _cachedAiKeys, updatedAt: Date.now(), updatedBy: currentUser.username },
+            { merge: true }
+        );
+        console.log('[AI] Auto-saved keys to Firestore on AI offline detection.');
+    } catch (e) {
+        console.warn('[AI] Auto-save on offline failed:', e.message);
+    }
+}
+
 window.toggleAiSettings = function(force) {
+    // ADMIN-ONLY: Non-admin users cannot open the AI settings drawer.
+    if (!currentUser?.isAdmin) return;
+
     const settings = document.getElementById('ai-chat-settings');
     if (settings) {
         if (typeof force === 'boolean') {
@@ -4936,38 +5190,52 @@ window.toggleAiSettings = function(force) {
             settings.classList.toggle('open');
         }
     }
-    
-    // Load existing keys into the textarea if opening
+
+    // Load existing keys into the textarea if opening (from in-memory cache).
     const input = document.getElementById('ai-chat-api-key');
-    if (input && settings.classList.contains('open')) {
-        let saved = [];
-        try {
-            saved = JSON.parse(localStorage.getItem('chandragiri_gemini_keys')) || [];
-        } catch(e) {}
-        input.value = saved.join('\n');
+    if (input && settings && settings.classList.contains('open')) {
+        input.value = _cachedAiKeys.join('\n');
     }
 };
 
-window.saveAiApiKey = function() {
-    const input = document.getElementById('ai-chat-api-key');
-    if (input) {
-        const keys = input.value.split('\n').map(k => k.trim()).filter(k => k.length > 0);
-        localStorage.setItem('chandragiri_gemini_keys', JSON.stringify(keys));
-        showToast('API Keys saved successfully!');
-        window.toggleAiSettings(false);
+window.saveAiApiKey = async function() {
+    // ADMIN-ONLY: Only admin can save API keys.
+    if (!currentUser?.isAdmin) {
+        showToast('Only the admin can save API keys.', true);
+        return;
     }
+    const input = document.getElementById('ai-chat-api-key');
+    if (!input) return;
+    const keys = input.value.split('\n').map(k => k.trim()).filter(k => k.length > 0);
+    // Update in-memory cache immediately.
+    _cachedAiKeys = keys;
+    // Ensure old unsafe local storage keys are removed
+    localStorage.removeItem('chandragiri_gemini_keys');
+    // Reset offline detection flag so auto-save can re-arm if needed after a key change.
+    _aiOfflineDetected = false;
+    try {
+        // Persist to Firestore so all users get the new keys.
+        await db.collection('appSettings').doc('aiConfig').set(
+            { geminiKeys: keys, updatedAt: Date.now(), updatedBy: currentUser.username },
+            { merge: true }
+        );
+        showToast('API Keys saved and synced to all accounts!');
+    } catch (e) {
+        console.warn('[AI] Failed to save API keys to Firestore:', e.message);
+        showToast('Keys saved locally but cloud sync failed. Check Firestore rules.', true);
+    }
+    window.toggleAiSettings(false);
 };
 
 let aiChatHistory = [];
 
 async function callGeminiApi(prompt, contextStr, toolsConfig) {
-    let keys = [];
-    try {
-        keys = JSON.parse(localStorage.getItem('chandragiri_gemini_keys')) || [];
-    } catch(e) {}
-    
+    // Keys come from the Firestore-synced in-memory cache, NOT from localStorage.
+    // This ensures all accounts always use the same admin-saved keys.
+    const keys = _cachedAiKeys;
+
     if (keys.length === 0) {
-        return { error: true, message: "No API keys configured. Please add them in the settings." };
+        return { error: true, message: "No API keys configured. Please ask an admin to add them in Settings." };
     }
 
     // Prepare messages payload
@@ -4983,7 +5251,7 @@ async function callGeminiApi(prompt, contextStr, toolsConfig) {
     };
 
     let lastError = null;
-    
+
     // Try each key sequentially
     for (const key of keys) {
         try {
@@ -4993,42 +5261,64 @@ async function callGeminiApi(prompt, contextStr, toolsConfig) {
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(payload)
             });
-            
+
             if (res.ok) {
                 const data = await res.json();
+                // AI is back online — reset the offline detection flag so auto-save
+                // can re-arm itself if the connection drops again later.
+                _aiOfflineDetected = false;
                 return { success: true, data };
             }
-            
+
             const errData = await res.json().catch(() => ({}));
             console.warn(`API Key failed (status ${res.status}):`, errData);
             lastError = `Status ${res.status}`;
-            
+
             // If it's a 400 it might be a payload error, but we try the next key just in case.
         } catch (e) {
             console.warn('Network error trying key:', e);
             lastError = e.message;
         }
     }
-    
+
+    // All keys failed — AI is offline or unavailable.
+    // Auto-save keys to Firestore once per session (admin only) so no key
+    // changes are lost if the AI became unavailable mid-session.
+    _autoSaveAiKeysOnOffline();
+
     return { error: true, message: "Try again later" };
+}
+
+function generateId() {
+    return Math.random().toString(36).slice(2, 9) + Date.now();
 }
 
 function buildAiContext() {
     let ctx = "You are Chandragiri Assistant, an AI manager for a farm management app.\n";
-    ctx += "Today's date is: " + new Date().toISOString().split('T')[0] + "\n\n";
+    ctx += "Today's date is: " + new Date().toISOString().split('T')[0] + "\n";
+    ctx += "Current local time is: " + new Date().toLocaleTimeString(window.getCurrentLocale?.() || undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' }) + "\n\n";
     
-    const workers = window.state?.workers || [];
-    const farms = window.state?.farms || [];
-    const attendance = window.state?.attendance || {};
+    if (state.lastWeather) {
+        ctx += "=== CURRENT WEATHER ===\n";
+        ctx += `Location: ${state.weatherConfig?.locationName || 'Chandragiri Estate'}\n`;
+        ctx += `Temperature: ${state.lastWeather.temperature}°C\n`;
+        ctx += `Condition: ${state.lastWeather.condition}\n`;
+        ctx += `Wind Speed: ${state.lastWeather.windspeed} km/h\n`;
+        ctx += `Observation Time: ${state.lastWeather.time}\n\n`;
+    }
+    
+    const workers = state?.workers || [];
+    const farms = state?.farms || [];
+    const attendance = state?.attendance || {};
     
     ctx += "=== FARMS ===\n";
     farms.forEach(f => {
-        ctx += `- ${f.name} (ID: ${f.id})\n`;
+        ctx += `- ${f.name} (ID: ${f.id}, Location: ${f.location || 'N/A'})\n`;
     });
     
     ctx += "\n=== WORKERS ===\n";
     workers.forEach(w => {
-        ctx += `- ${w.name} (ID: ${w.id}, Wage: ₹${w.dailyWage || 0}, Paid: ₹${w.paidAmount || 0})\n`;
+        ctx += `- ${w.name} (ID: ${w.id}, Role: ${w.role || 'N/A'}, Wage: ₹${w.dailyWage || 0}, Paid: ₹${w.paidAmount || 0}, Loan Balance: ₹${w.loanAmount || 0}, Initial Debt: ₹${w.initialDebt || 0}, Phone: ${w.phone || 'N/A'}, Bank: ${w.bankName || 'N/A'}, A/C: ${w.accountNum || 'N/A'}, IFSC: ${w.ifsc || 'N/A'})\n`;
     });
     
     // Only pass recent attendance to save tokens (last 7 days)
@@ -5053,16 +5343,25 @@ function buildAiContext() {
     });
     
     ctx += "\nRULES:\n";
-    ctx += "1. Answer the user's questions about workers, attendance, and wages using the data above.\n";
-    ctx += "2. You have a tool called 'markAttendance'. If the user asks to mark someone present, absent, or half-day, USE THE TOOL.\n";
-    ctx += "3. For 'markAttendance', use the exact worker name and farm name from the lists above. Value can be '1' (full), '0.5' (half), '0' (absent) or 'ot' (overtime).\n";
-    ctx += "4. You can also view historic data and make historic changes if requested.\n";
+    ctx += "1. Primarily answer the user's questions about workers, attendance, loans, details, and wages using the data above.\n";
+    ctx += "2. You are also a helpful, general-purpose AI assistant (like ChatGPT). If the user asks general knowledge questions, chat, translations, coding, math, recipes, or advice unrelated to the farm, answer them friendly, accurately, and fully.\n";
+    ctx += "3. You have multiple tools. USE THEM when the user asks to perform an action (e.g. add worker, update worker, delete worker, delete farm, mark attendance, record payment, give loan, repay loan, backup, sync, change theme, set language, get weather).\n";
+    ctx += "4. For 'markAttendance', use the exact worker name and farm name. Value can be '1' (full), '0.5' (half), '0' (absent) or 'ot' (overtime).\n";
+    ctx += "5. If asked to summarize monthly pending payouts, use the 'getPendingPayouts' tool.\n";
     
     return ctx;
 }
 
 const aiToolsConfig = {
     functionDeclarations: [
+        {
+            name: "getWeather",
+            description: "Get the current weather or refresh the weather for the configured location (Chandragiri Estate).",
+            parameters: {
+                type: "OBJECT",
+                properties: {}
+            }
+        },
         {
             name: "markAttendance",
             description: "Mark attendance for a worker on a specific date at a specific farm.",
@@ -5076,14 +5375,184 @@ const aiToolsConfig = {
                 },
                 required: ["workerName", "farmName", "dateStr", "value"]
             }
+        },
+        {
+            name: "addWorker",
+            description: "Add a new worker with all optional profile details.",
+            parameters: {
+                type: "OBJECT",
+                properties: {
+                    name: { type: "STRING", description: "Name of the new worker." },
+                    dailyWage: { type: "NUMBER", description: "Daily wage in numeric format." },
+                    role: { type: "STRING", description: "Role / job title of the worker (optional)." },
+                    overtimeCharge: { type: "NUMBER", description: "Overtime charge rate (optional)." },
+                    initialDebt: { type: "NUMBER", description: "Initial debt/balance (optional)." },
+                    phone: { type: "STRING", description: "Phone number (optional)." },
+                    bankName: { type: "STRING", description: "Bank name (optional)." },
+                    accountNum: { type: "STRING", description: "Bank account number (optional)." },
+                    ifsc: { type: "STRING", description: "Bank IFSC code (optional)." }
+                },
+                required: ["name", "dailyWage"]
+            }
+        },
+        {
+            name: "updateWorker",
+            description: "Update details of an existing worker.",
+            parameters: {
+                type: "OBJECT",
+                properties: {
+                    workerName: { type: "STRING", description: "Exact name of the worker to update." },
+                    newName: { type: "STRING", description: "New name of the worker (optional)." },
+                    role: { type: "STRING", description: "Job/role of the worker (optional)." },
+                    dailyWage: { type: "NUMBER", description: "Daily wage in numeric format (optional)." },
+                    overtimeCharge: { type: "NUMBER", description: "Overtime charge rate (optional)." },
+                    initialDebt: { type: "NUMBER", description: "Initial debt/balance (optional)." },
+                    phone: { type: "STRING", description: "Phone number (optional)." },
+                    bankName: { type: "STRING", description: "Bank name (optional)." },
+                    accountNum: { type: "STRING", description: "Bank account number (optional)." },
+                    ifsc: { type: "STRING", description: "Bank IFSC code (optional)." }
+                },
+                required: ["workerName"]
+            }
+        },
+        {
+            name: "deleteWorker",
+            description: "Delete a worker permanently from the system.",
+            parameters: {
+                type: "OBJECT",
+                properties: {
+                    workerName: { type: "STRING", description: "Exact name of the worker to delete." }
+                },
+                required: ["workerName"]
+            }
+        },
+        {
+            name: "addFarm",
+            description: "Add a new farm.",
+            parameters: {
+                type: "OBJECT",
+                properties: {
+                    name: { type: "STRING", description: "Name of the new farm." }
+                },
+                required: ["name"]
+            }
+        },
+        {
+            name: "deleteFarm",
+            description: "Delete an existing farm permanently.",
+            parameters: {
+                type: "OBJECT",
+                properties: {
+                    farmName: { type: "STRING", description: "Exact name of the farm to delete." }
+                },
+                required: ["farmName"]
+            }
+        },
+        {
+            name: "recordPayment",
+            description: "Record a payment made to a worker.",
+            parameters: {
+                type: "OBJECT",
+                properties: {
+                    workerName: { type: "STRING", description: "Exact name of the worker." },
+                    amount: { type: "NUMBER", description: "Amount paid." }
+                },
+                required: ["workerName", "amount"]
+            }
+        },
+        {
+            name: "giveLoan",
+            description: "Record a loan given to a worker.",
+            parameters: {
+                type: "OBJECT",
+                properties: {
+                    workerName: { type: "STRING", description: "Exact name of the worker." },
+                    amount: { type: "NUMBER", description: "Amount of loan given." }
+                },
+                required: ["workerName", "amount"]
+            }
+        },
+        {
+            name: "repayLoan",
+            description: "Record a loan repayment/deduction from a worker's pending wage balance.",
+            parameters: {
+                type: "OBJECT",
+                properties: {
+                    workerName: { type: "STRING", description: "Exact name of the worker." },
+                    amount: { type: "NUMBER", description: "Amount of loan to repay/deduct." }
+                },
+                required: ["workerName", "amount"]
+            }
+        },
+        {
+            name: "clearAttendance",
+            description: "Clear attendance for a specific farm on a specific date.",
+            parameters: {
+                type: "OBJECT",
+                properties: {
+                    farmName: { type: "STRING", description: "Exact name of the farm." },
+                    dateStr: { type: "STRING", description: "Date in YYYY-MM-DD format." }
+                },
+                required: ["farmName", "dateStr"]
+            }
+        },
+        {
+            name: "getPendingPayouts",
+            description: "Calculate and return the total pending payouts for all workers.",
+            parameters: { type: "OBJECT", properties: {} }
+        },
+        {
+            name: "getPaymentHistory",
+            description: "Retrieve transaction logs (payments, loans given, repayments) for a worker.",
+            parameters: {
+                type: "OBJECT",
+                properties: {
+                    workerName: { type: "STRING", description: "Exact name of the worker." }
+                },
+                required: ["workerName"]
+            }
+        },
+        {
+            name: "triggerBackup",
+            description: "Trigger an Excel backup of the entire database.",
+            parameters: { type: "OBJECT", properties: {} }
+        },
+        {
+            name: "syncGoogleSheets",
+            description: "Trigger a sync to Google Sheets.",
+            parameters: { type: "OBJECT", properties: {} }
+        },
+        {
+            name: "setTheme",
+            description: "Change the app's visual theme.",
+            parameters: {
+                type: "OBJECT",
+                properties: {
+                    theme: { type: "STRING", description: "Theme name: 'estate-green', 'forest-sand', 'olive-cream', 'charcoal-green', 'light', or 'dark'." }
+                },
+                required: ["theme"]
+            }
+        },
+        {
+            name: "setLanguage",
+            description: "Set the language for the user interface.",
+            parameters: {
+                type: "OBJECT",
+                properties: {
+                    language: { type: "STRING", description: "Language code: 'en' (English), 'kn' (Kannada), or 'hi' (Hindi)." }
+                },
+                required: ["language"]
+            }
         }
     ]
 };
 
 async function executeMarkAttendance(args) {
     const { workerName, farmName, dateStr, value } = args;
-    const worker = window.state.workers.find(w => w.name.toLowerCase() === workerName.toLowerCase());
-    const farm = window.state.farms.find(f => f.name.toLowerCase() === farmName.toLowerCase());
+    const visibleWorkers = window.getVisibleWorkers ? window.getVisibleWorkers() : state.workers;
+    const visibleFarms = window.getVisibleFarms ? window.getVisibleFarms() : state.farms;
+    const worker = visibleWorkers.find(w => w.name.toLowerCase() === workerName.toLowerCase());
+    const farm = visibleFarms.find(f => f.name.toLowerCase() === farmName.toLowerCase());
     
     if (!worker) return `Error: Worker '${workerName}' not found.`;
     if (!farm) return `Error: Farm '${farmName}' not found.`;
@@ -5093,17 +5562,386 @@ async function executeMarkAttendance(args) {
         return "Error: The user does not have permission to edit attendance.";
     }
 
-    if (!window.state.attendance[dateStr]) window.state.attendance[dateStr] = {};
-    if (!window.state.attendance[dateStr][farm.id]) window.state.attendance[dateStr][farm.id] = {};
+    const normalizedValue = normalizeAttendanceValue(value);
+    if (normalizedValue === null) {
+        return `Error: Invalid attendance value '${value}'.`;
+    }
+
+    if (!state.attendance[dateStr]) state.attendance[dateStr] = {};
+    if (!state.attendance[dateStr][farm.id]) state.attendance[dateStr][farm.id] = {};
     
-    window.state.attendance[dateStr][farm.id][worker.id] = String(value);
+    if (normalizedValue === '0') {
+        delete state.attendance[dateStr][farm.id][worker.id];
+        // Clean up empty objects
+        if (Object.keys(state.attendance[dateStr][farm.id]).length === 0) {
+            delete state.attendance[dateStr][farm.id];
+        }
+        if (Object.keys(state.attendance[dateStr]).length === 0) {
+            delete state.attendance[dateStr];
+        }
+    } else {
+        state.attendance[dateStr][farm.id][worker.id] = normalizedValue;
+    }
     
     // Save to local state (which handles firestore sync if online)
     if (typeof saveState === 'function') {
         saveState();
     }
     
-    return `Successfully marked ${worker.name} as ${value} at ${farm.name} on ${dateStr}.`;
+    return `Successfully marked ${worker.name} as ${getAttendanceStatusLabel(normalizedValue)} at ${farm.name} on ${dateStr}.`;
+}
+
+async function executeAddWorker(args) {
+    if (!currentUser?.permissions?.canEdit) return "Error: No permission to edit data.";
+    const { name, dailyWage } = args;
+    if (!name) return "Error: Worker name is required.";
+    const newWorker = {
+        id: generateId(),
+        name: cleanText(name),
+        role: args.role ? cleanText(args.role) : '',
+        dailyWage: Number(dailyWage) || 0,
+        overtimeCharge: Number(args.overtimeCharge) || 0,
+        initialDebt: Number(args.initialDebt) || 0,
+        phone: args.phone ? cleanText(args.phone) : '',
+        bankName: args.bankName ? cleanText(args.bankName) : '',
+        accountNum: args.accountNum ? cleanText(args.accountNum) : '',
+        ifsc: args.ifsc ? cleanText(args.ifsc) : '',
+        paidAmount: 0,
+        loanAmount: 0,
+        settledPeriods: [],
+        overtime: [],
+        createdBy: currentUser?.username || 'system',
+        createdAt: Date.now()
+    };
+    state.workers.push(newWorker);
+    if (typeof saveState === 'function') saveState();
+    return `Successfully added worker ${newWorker.name} with a daily wage of ₹${newWorker.dailyWage}.`;
+}
+
+async function executeAddFarm(args) {
+    if (!currentUser?.permissions?.canEdit) return "Error: No permission to edit data.";
+    const { name } = args;
+    if (!name) return "Error: Farm name is required.";
+    const newFarm = {
+        id: generateId(),
+        name: cleanText(name),
+        createdBy: currentUser?.username || 'system',
+        createdAt: Date.now()
+    };
+    state.farms.push(newFarm);
+    if (typeof saveState === 'function') saveState();
+    return `Successfully added farm ${newFarm.name}.`;
+}
+
+async function executeRecordPayment(args) {
+    if (!currentUser?.permissions?.canEdit) return "Error: No permission to edit data.";
+    const { workerName, amount } = args;
+    const visibleWorkers = window.getVisibleWorkers ? window.getVisibleWorkers() : state.workers;
+    const worker = visibleWorkers.find(w => w.name.toLowerCase() === workerName.toLowerCase());
+    if (!worker) return `Error: Worker '${workerName}' not found.`;
+    const numAmount = Number(amount) || 0;
+    
+    const previousPaidAmount = Number(worker.paidAmount || 0) || 0;
+    const previousLoanAmount = Number(worker.loanAmount || 0) || 0;
+    
+    worker.paidAmount = roundCurrency((worker.paidAmount || 0) + numAmount);
+    
+    if (typeof recordPaymentHistoryEntry === 'function') {
+        recordPaymentHistoryEntry(worker, {
+            type: 'payment',
+            paidAmount: numAmount,
+            previousPaidAmount,
+            newPaidAmount: worker.paidAmount,
+            previousLoanAmount,
+            newLoanAmount: Number(worker.loanAmount || 0) || 0,
+            note: 'Paid via AI assistant'
+        });
+    }
+    
+    if (typeof saveState === 'function') saveState();
+    return `Successfully recorded a payment of ₹${numAmount} to ${worker.name}. Total paid is now ₹${worker.paidAmount}.`;
+}
+
+async function executeClearAttendance(args) {
+    if (!currentUser?.isAdmin) return "Error: Only admins can clear attendance.";
+    const { farmName, dateStr } = args;
+    const farm = state.farms.find(f => f.name.toLowerCase() === farmName.toLowerCase());
+    if (!farm) return `Error: Farm '${farmName}' not found.`;
+    if (state.attendance[dateStr] && state.attendance[dateStr][farm.id]) {
+        delete state.attendance[dateStr][farm.id];
+        if (Object.keys(state.attendance[dateStr]).length === 0) {
+            delete state.attendance[dateStr];
+        }
+        if (typeof saveState === 'function') saveState();
+        return `Successfully cleared attendance for ${farm.name} on ${dateStr}.`;
+    }
+    return `No attendance records found for ${farm.name} on ${dateStr}.`;
+}
+
+async function executeGetPendingPayouts() {
+    let summary = "Pending Payouts Summary:\n";
+    const visibleWorkers = window.getVisibleWorkers ? window.getVisibleWorkers() : state.workers;
+    let totalPending = 0;
+    
+    visibleWorkers.forEach(worker => {
+        const stats = calculateWorkerStats(worker.id);
+        const pending = stats.pendingAmount;
+        if (pending > 0) {
+            summary += `- ${worker.name}: ₹${pending} (Earned: ₹${stats.totalEarned}, Paid: ₹${stats.paidAmount}, Loan Balance: ₹${stats.loanAmount})\n`;
+            totalPending += pending;
+        }
+    });
+    summary += `\nTotal Pending: ₹${totalPending}`;
+    return summary;
+}
+
+async function executeTriggerBackup() {
+    if (!currentUser?.isAdmin) return "Error: Only admins can take backups.";
+    if (typeof window.backupNow === 'function') {
+        window.backupNow();
+        return "Backup has been successfully triggered and downloaded as an Excel file.";
+    }
+    return "Error: Backup function not available.";
+}
+
+async function executeSyncGoogleSheets() {
+    if (!currentUser?.isAdmin && !currentUser?.permissions?.canManageBackup) {
+        return "Error: No permission to sync to Google Sheets.";
+    }
+    if (typeof window.syncToGoogleSheets === 'function') {
+        window.syncToGoogleSheets();
+        return "Google Sheets sync has been initiated.";
+    }
+    return "Error: Google Sheets sync function not available.";
+}
+
+async function executeSetTheme(args) {
+    const theme = normalizeTheme(args.theme);
+    if (DEFAULT_THEME_MODES.includes(theme)) {
+        if (typeof window.setTheme === 'function') {
+            window.setTheme(theme);
+            return `Theme successfully changed to ${theme} mode.`;
+        }
+    }
+    return `Error: Invalid theme '${args.theme}'.`;
+}
+
+async function executeUpdateWorker(args) {
+    if (!currentUser?.permissions?.canEdit) return "Error: No permission to edit data.";
+    const { workerName } = args;
+    const visibleWorkers = window.getVisibleWorkers ? window.getVisibleWorkers() : state.workers;
+    const worker = visibleWorkers.find(w => w.name.toLowerCase() === workerName.toLowerCase());
+    if (!worker) return `Error: Worker '${workerName}' not found.`;
+
+    if (args.newName) worker.name = cleanText(args.newName);
+    if (args.role !== undefined) worker.role = cleanText(args.role);
+    if (args.dailyWage !== undefined) worker.dailyWage = Number(args.dailyWage) || 0;
+    if (args.overtimeCharge !== undefined) worker.overtimeCharge = Number(args.overtimeCharge) || 0;
+    if (args.initialDebt !== undefined) worker.initialDebt = Number(args.initialDebt) || 0;
+    if (args.phone !== undefined) worker.phone = cleanText(args.phone);
+    if (args.bankName !== undefined) worker.bankName = cleanText(args.bankName);
+    if (args.accountNum !== undefined) worker.accountNum = cleanText(args.accountNum);
+    if (args.ifsc !== undefined) worker.ifsc = cleanText(args.ifsc);
+
+    if (typeof saveState === 'function') saveState();
+    return `Successfully updated worker ${worker.name}.`;
+}
+
+async function executeDeleteWorker(args) {
+    if (!currentUser?.permissions?.canEdit) return "Error: No permission to edit data.";
+    const { workerName } = args;
+    const visibleWorkers = window.getVisibleWorkers ? window.getVisibleWorkers() : state.workers;
+    const worker = visibleWorkers.find(w => w.name.toLowerCase() === workerName.toLowerCase());
+    if (!worker) return `Error: Worker '${workerName}' not found.`;
+    
+    const id = worker.id;
+    if (!state.deletedWorkers || typeof state.deletedWorkers !== 'object') {
+        state.deletedWorkers = {};
+    }
+    state.deletedWorkers[id] = {
+        id,
+        name: worker.name || '',
+        deletedAt: new Date().toISOString(),
+        deletedBy: currentUser?.username || 'unknown',
+        workerCode: worker.workerCode || `code_${id}`
+    };
+
+    state.workers = state.workers.filter(x => x.id !== id);
+    
+    // Deep deletion scrubbing
+    if (state.attendance) {
+        Object.keys(state.attendance).forEach(date => {
+            Object.keys(state.attendance[date]).forEach(farm => {
+                if (state.attendance[date][farm][id] !== undefined) {
+                    delete state.attendance[date][farm][id];
+                    if (Object.keys(state.attendance[date][farm]).length === 0) {
+                        delete state.attendance[date][farm];
+                    }
+                }
+            });
+            if (Object.keys(state.attendance[date]).length === 0) {
+                delete state.attendance[date];
+            }
+        });
+    }
+
+    if (state.paymentHistory) {
+        state.paymentHistory = state.paymentHistory.filter(entry => entry.workerId !== id);
+    }
+
+    if (state.extraWages && state.extraWages[id]) {
+        delete state.extraWages[id];
+    }
+
+    logActivity(`Deleted worker ${worker.name} via AI assistant`);
+    
+    // Force immediate hard sync to Firestore to purge deleted data (bypassing merge:true)
+    state = sanitizeStateForPersistence(state);
+    if (isHydrated && currentUser && !currentUser.isDemo) {
+        clearTimeout(firestoreSyncTimer);
+        syncStateToFirestore(state, { merge: false }).catch(e => console.error("Sync Error", e));
+    }
+    
+    if (typeof saveState === 'function') saveState();
+    return `Successfully deleted worker ${worker.name}.`;
+}
+
+async function executeDeleteFarm(args) {
+    if (!currentUser?.permissions?.canEdit) return "Error: No permission to edit data.";
+    const { farmName } = args;
+    const visibleFarms = window.getVisibleFarms ? window.getVisibleFarms() : state.farms;
+    const farm = visibleFarms.find(f => f.name.toLowerCase() === farmName.toLowerCase());
+    if (!farm) return `Error: Farm '${farmName}' not found.`;
+    
+    const id = farm.id;
+    state.farms = state.farms.filter(x => x.id !== id);
+    
+    // Deep Deletion - Completely scrub the deleted farm from all attendance data
+    if (state.attendance) {
+        Object.keys(state.attendance).forEach(date => {
+            if (state.attendance[date][id] !== undefined) {
+                delete state.attendance[date][id];
+                if (Object.keys(state.attendance[date]).length === 0) {
+                    delete state.attendance[date];
+                }
+            }
+        });
+    }
+
+    logActivity(`Deleted farm ${farm.name} via AI assistant`);
+    if (typeof saveState === 'function') saveState();
+    return `Successfully deleted farm ${farm.name}.`;
+}
+
+async function executeGiveLoan(args) {
+    if (!currentUser?.permissions?.canEdit) return "Error: No permission to edit data.";
+    const { workerName, amount } = args;
+    const visibleWorkers = window.getVisibleWorkers ? window.getVisibleWorkers() : state.workers;
+    const worker = visibleWorkers.find(w => w.name.toLowerCase() === workerName.toLowerCase());
+    if (!worker) return `Error: Worker '${workerName}' not found.`;
+    const numAmount = Number(amount) || 0;
+    if (numAmount <= 0) return "Error: Loan amount must be greater than zero.";
+
+    const previousLoanAmount = Number(worker.loanAmount || 0) || 0;
+    worker.loanAmount = roundCurrency(previousLoanAmount + numAmount);
+
+    if (typeof recordPaymentHistoryEntry === 'function') {
+        recordPaymentHistoryEntry(worker, {
+            type: 'loan_given',
+            addedLoanAmount: numAmount,
+            amount: numAmount,
+            previousLoanAmount,
+            newLoanAmount: worker.loanAmount,
+            note: 'Loan given via AI assistant'
+        });
+    }
+
+    if (typeof saveState === 'function') saveState();
+    return `Successfully recorded a loan of ₹${numAmount} to ${worker.name}. New loan balance is ₹${worker.loanAmount}.`;
+}
+
+async function executeRepayLoan(args) {
+    if (!currentUser?.permissions?.canEdit) return "Error: No permission to edit data.";
+    const { workerName, amount } = args;
+    const visibleWorkers = window.getVisibleWorkers ? window.getVisibleWorkers() : state.workers;
+    const worker = visibleWorkers.find(w => w.name.toLowerCase() === workerName.toLowerCase());
+    if (!worker) return `Error: Worker '${workerName}' not found.`;
+    const numAmount = Number(amount) || 0;
+    if (numAmount <= 0) return "Error: Repayment amount must be greater than zero.";
+
+    const previousLoanAmount = Number(worker.loanAmount || 0) || 0;
+    if (numAmount > previousLoanAmount) {
+        return `Error: Repayment amount ₹${numAmount} exceeds worker's loan balance of ₹${previousLoanAmount}.`;
+    }
+
+    const previousPaidAmount = Number(worker.paidAmount || 0) || 0;
+    worker.loanAmount = roundCurrency(Math.max(0, previousLoanAmount - numAmount));
+    worker.paidAmount = roundCurrency(previousPaidAmount + numAmount);
+
+    if (typeof recordPaymentHistoryEntry === 'function') {
+        recordPaymentHistoryEntry(worker, {
+            type: 'loan_deduction',
+            amount: numAmount,
+            previousPaidAmount,
+            newPaidAmount: worker.paidAmount,
+            previousLoanAmount,
+            newLoanAmount: worker.loanAmount,
+            note: 'Loan deduction/repayment via AI assistant'
+        });
+    }
+
+    if (typeof saveState === 'function') saveState();
+    return `Successfully recorded a loan repayment of ₹${numAmount} for ${worker.name}. Remaining loan balance is ₹${worker.loanAmount}.`;
+}
+
+async function executeGetPaymentHistory(args) {
+    const { workerName } = args;
+    const visibleWorkers = window.getVisibleWorkers ? window.getVisibleWorkers() : state.workers;
+    const worker = visibleWorkers.find(w => w.name.toLowerCase() === workerName.toLowerCase());
+    if (!worker) return `Error: Worker '${workerName}' not found.`;
+    
+    const history = (state.paymentHistory || []).filter(h => h.workerId === worker.id);
+    if (history.length === 0) {
+        return `No payment or loan history recorded for ${worker.name}.`;
+    }
+    
+    let result = `Payment History for ${worker.name}:\n`;
+    history.forEach(h => {
+        const dateStr = h.entryDate || h.loggedAt?.slice(0, 10) || 'N/A';
+        const typeStr = h.type === 'payment' ? 'Payment' : h.type === 'loan_given' ? 'Loan Given' : h.type === 'loan_deduction' ? 'Loan Deduction' : h.type;
+        let details = '';
+        if (h.paidAmount > 0) details += `Paid: ₹${h.paidAmount} `;
+        if (h.addedLoanAmount > 0) details += `Added Loan: ₹${h.addedLoanAmount} `;
+        if (h.setLoanAmount > 0) details += `Set Loan: ₹${h.setLoanAmount} `;
+        if (h.amount > 0) details += `Amount: ₹${h.amount} `;
+        if (h.note) details += `(${h.note})`;
+        result += `- ${dateStr} - ${typeStr}: ${details.trim() || 'No detail'}\n`;
+    });
+    return result;
+}
+
+async function executeSetLanguage(args) {
+    const { language } = args;
+    if (['en', 'kn', 'hi'].includes(language)) {
+        if (typeof window.setLanguage === 'function') {
+            window.setLanguage(language, { rerender: true });
+            return `Language successfully changed to ${language}.`;
+        }
+    }
+    return `Error: Invalid language '${language}'. Supported languages are 'en' (English), 'kn' (Kannada), or 'hi' (Hindi).`;
+}
+
+async function executeGetWeather() {
+    try {
+        const weather = await fetchWeather({ force: true, reason: 'ai-request' });
+        if (weather && !weather.error) {
+            return `Current Weather at ${state.weatherConfig?.locationName || 'Chandragiri Estate'}:\n- Temperature: ${weather.temperature}°C\n- Condition: ${weather.condition}\n- Wind Speed: ${weather.windspeed} km/h\n- Time of Observation: ${weather.time}`;
+        } else {
+            return `Failed to fetch weather: ${weather?.message || 'Unknown error'}`;
+        }
+    } catch (e) {
+        return `Error while fetching weather: ${e.message}`;
+    }
 }
 
 window.sendAiMessage = async function() {
@@ -5171,29 +6009,45 @@ window.sendAiMessage = async function() {
     // Handle function call if present
     if (part?.functionCall) {
         const fc = part.functionCall;
-        if (fc.name === 'markAttendance') {
-            const funcResult = await executeMarkAttendance(fc.args);
-            assistantText = `I have updated the attendance:\n\n*${funcResult}*`;
-            
-            // Append the function call round to history
-            aiChatHistory.push({ role: "user", parts: [{ text }] });
-            aiChatHistory.push({ 
-                role: "model", 
-                parts: [{ functionCall: fc }] 
-            });
-            aiChatHistory.push({
-                role: "function",
-                parts: [{
-                    functionResponse: {
-                        name: "markAttendance",
-                        response: { result: funcResult }
-                    }
-                }]
-            });
-            
-            // Note: In a robust setup, we would call Gemini again with the function response,
-            // but for simplicity and saving quota, we'll just output the success message directly.
+        let funcResult = '';
+        
+        switch (fc.name) {
+            case 'getWeather': funcResult = await executeGetWeather(); break;
+            case 'markAttendance': funcResult = await executeMarkAttendance(fc.args); break;
+            case 'addWorker': funcResult = await executeAddWorker(fc.args); break;
+            case 'updateWorker': funcResult = await executeUpdateWorker(fc.args); break;
+            case 'deleteWorker': funcResult = await executeDeleteWorker(fc.args); break;
+            case 'addFarm': funcResult = await executeAddFarm(fc.args); break;
+            case 'deleteFarm': funcResult = await executeDeleteFarm(fc.args); break;
+            case 'recordPayment': funcResult = await executeRecordPayment(fc.args); break;
+            case 'giveLoan': funcResult = await executeGiveLoan(fc.args); break;
+            case 'repayLoan': funcResult = await executeRepayLoan(fc.args); break;
+            case 'clearAttendance': funcResult = await executeClearAttendance(fc.args); break;
+            case 'getPendingPayouts': funcResult = await executeGetPendingPayouts(); break;
+            case 'getPaymentHistory': funcResult = await executeGetPaymentHistory(fc.args); break;
+            case 'triggerBackup': funcResult = await executeTriggerBackup(); break;
+            case 'syncGoogleSheets': funcResult = await executeSyncGoogleSheets(); break;
+            case 'setTheme': funcResult = await executeSetTheme(fc.args); break;
+            case 'setLanguage': funcResult = await executeSetLanguage(fc.args); break;
+            default: funcResult = `Error: Tool '${fc.name}' is not recognized.`;
         }
+        
+        assistantText = `*Action completed:*\n\n${funcResult}`;
+        
+        // Append the function call round to history
+        aiChatHistory.push({ role: "user", parts: [{ text }] });
+        aiChatHistory.push({ role: "model", parts: [{ functionCall: fc }] });
+        aiChatHistory.push({
+            role: "function",
+            parts: [{
+                functionResponse: {
+                    name: fc.name,
+                    response: { result: funcResult }
+                }
+            }]
+        });
+        // Note: In a robust setup, we would call Gemini again with the function response,
+        // but for simplicity and saving quota, we'll just output the success message directly.
     } else if (part?.text) {
         assistantText = part.text;
         aiChatHistory.push({ role: "user", parts: [{ text }] });
@@ -5221,10 +6075,11 @@ window.sendAiMessage = async function() {
         msgContainer.scrollTop = msgContainer.scrollHeight;
     }
     
-    // If attendance was changed, re-render the view if we are on it
-    if (part?.functionCall && part.functionCall.name === 'markAttendance') {
-        if (document.getElementById('attendance').classList.contains('active')) {
-            if (typeof renderAttendanceView === 'function') renderAttendanceView();
+    // If data was changed, re-render the views
+    if (part?.functionCall) {
+        if (typeof renderAll === 'function') {
+            // Delay rendering slightly so the user sees the chat message clearly while UI updates
+            setTimeout(() => renderAll(), 100);
         }
     }
 };
@@ -5268,3 +6123,61 @@ if (originalActivateSection && !window.activateSection.aiHooked) {
     };
     window.activateSection.aiHooked = true;
 }
+
+// --- Voice Typing/Speech Recognition Implementation ---
+let speechRecognition = null;
+let isListening = false;
+
+window.toggleAiSpeech = function () {
+    const micBtn = document.getElementById('ai-chat-mic-btn');
+    const inputEl = document.getElementById('ai-chat-input');
+    if (!micBtn || !inputEl) return;
+
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRecognition) {
+        showToast('Speech Recognition is not supported by your browser.', true);
+        return;
+    }
+
+    if (isListening) {
+        if (speechRecognition) {
+            speechRecognition.stop();
+        }
+        return;
+    }
+
+    if (!speechRecognition) {
+        speechRecognition = new SpeechRecognition();
+        speechRecognition.continuous = false;
+        speechRecognition.interimResults = false;
+        
+        speechRecognition.onstart = function () {
+            isListening = true;
+            micBtn.classList.add('listening');
+            micBtn.innerHTML = '🎙️🔴';
+            showToast('Listening...');
+        };
+
+        speechRecognition.onresult = function (event) {
+            const resultText = event.results[0][0].transcript;
+            if (resultText) {
+                const currentText = inputEl.value;
+                inputEl.value = currentText ? (currentText + ' ' + resultText) : resultText;
+            }
+        };
+
+        speechRecognition.onerror = function (event) {
+            console.error('Speech recognition error:', event.error);
+            showToast('Voice typing error: ' + event.error, true);
+        };
+
+        speechRecognition.onend = function () {
+            isListening = false;
+            micBtn.classList.remove('listening');
+            micBtn.innerHTML = '🎙️';
+        };
+    }
+    
+    speechRecognition.lang = window.appLanguage === 'kn' ? 'kn-IN' : (window.appLanguage === 'hi' ? 'hi-IN' : 'en-US');
+    speechRecognition.start();
+};
