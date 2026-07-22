@@ -2,7 +2,7 @@
  * FarmWorker Pro - Client-side UI Logic (Version 6.1.0)
  * Weekly Payment Cycle System, Smart Export, Backup Management & Improved UI
  */
-const APP_VERSION = '6.1.0';
+const APP_VERSION = '6.1.1';
 
 
 // 1. Firebase System Node Configuration
@@ -47,11 +47,14 @@ let currentUser = null;
 // read-once migration fallback on the very first admin save.
 let _cachedAiKeys = [];
 let _aiOfflineDetected = false; // Prevents repeated auto-saves per session.
+let _aiConfigLoadPromise = null;
+let systemProblemLog = [];
 const USER_DELETE_UNDO_MS = 10000;
 const pendingUserDeletes = new Map();
 const AUTO_BACKUP_STALE_MS = 24 * 60 * 60 * 1000;
 const AUTO_BACKUP_INTERVAL_MS = 60 * 60 * 1000;
 const CORRUPTION_CHECK_INTERVAL_MS = 30000;
+const SYSTEM_PROBLEM_LOG_LIMIT = 12;
 const FIRESTORE_SYNC_DEBOUNCE_MS = 2500;
 const SPLASH_FADE_DURATION_MS = 650;
 const LOAD_TIMEOUT_MS = 2500;
@@ -98,6 +101,7 @@ function validateDataIntegrity() {
 
     if (errors.length > 0) {
         console.warn('Data integrity issues:', errors);
+        recordSystemProblem('Data integrity', errors.join('; '), { severity: 'error' });
         return false;
     }
     return true;
@@ -116,6 +120,7 @@ let corruptionCheckInterval = setInterval(() => {
         }
     } catch (e) {
         console.error('DATA CORRUPTION DETECTED!', e.message);
+        recordSystemProblem('Data corruption', e?.message || 'Core state structure corrupted', { severity: 'error' });
         window.emergencyBackup();
         showToast(t('recovery.dataCorruptionBackupCreated'), true);
     }
@@ -313,6 +318,54 @@ window.formatLocalizedDayCount = function (value) {
 
 function cleanText(value) {
     return String(value ?? '').trim();
+}
+
+function maskSensitiveText(value) {
+    return cleanText(value).replace(/AIza[0-9A-Za-z_-]{20,}/g, '[hidden API key]');
+}
+
+function recordSystemProblem(source, message, options = {}) {
+    const safeSource = maskSensitiveText(source || 'System').slice(0, 80) || 'System';
+    const safeMessage = maskSensitiveText(message || 'Unknown issue').replace(/\s+/g, ' ').slice(0, 240);
+    if (!safeMessage) return null;
+
+    const severity = ['error', 'warning', 'info'].includes(options.severity) ? options.severity : 'warning';
+    const now = Date.now();
+    const key = `${severity}:${safeSource}:${safeMessage}`;
+    const existing = systemProblemLog.find(item => item.key === key);
+    if (existing) {
+        existing.count = (existing.count || 1) + 1;
+        existing.lastSeenAt = now;
+        return existing;
+    }
+
+    const entry = {
+        key,
+        severity,
+        source: safeSource,
+        message: safeMessage,
+        firstSeenAt: now,
+        lastSeenAt: now,
+        count: 1
+    };
+    systemProblemLog.unshift(entry);
+    systemProblemLog = systemProblemLog.slice(0, SYSTEM_PROBLEM_LOG_LIMIT);
+    return entry;
+}
+
+function getRecentSystemProblems(limit = 5) {
+    return systemProblemLog.slice(0, limit);
+}
+
+if (typeof window !== 'undefined' && !window.__chandragiriProblemListenersInstalled) {
+    window.__chandragiriProblemListenersInstalled = true;
+    window.addEventListener('error', event => {
+        recordSystemProblem('Browser runtime', event?.message || 'A browser script error occurred.', { severity: 'error' });
+    });
+    window.addEventListener('unhandledrejection', event => {
+        const reason = event?.reason;
+        recordSystemProblem('Unhandled promise', reason?.message || reason || 'A promise failed without a handler.', { severity: 'error' });
+    });
 }
 
 function isCorruptedLabel(value) {
@@ -1027,8 +1080,9 @@ function loadState() {
         }
         renderAll();
 
-        // Load AI config (keys) from Firestore so all users see admin-saved keys.
-        if (currentUser && !currentUser.isDemo) {
+        // Load AI config (keys) from Firestore so all users, including demo,
+        // see the admin-saved configuration.
+        if (currentUser) {
             loadAiConfig();
         }
 
@@ -1063,6 +1117,7 @@ function loadState() {
         isHydrated = true;
         isUsingLocalFallback = false;
         showLoading(false);
+        loadAiConfig();
         renderAll();
         return;
     }
@@ -1093,6 +1148,7 @@ function loadState() {
         hasServerInitialFetchSettled = true;
         // Server fetch failed (offline) - onSnapshot or the timeout will handle it
         console.warn('Server fetch failed, falling back to onSnapshot/cache:', e.message);
+        recordSystemProblem('Cloud sync', `Initial cloud fetch failed: ${e?.message || e}`, { severity: 'warning' });
     });
 
     cloudStateUnsubscribe = db.collection("appData").doc("masterState").onSnapshot({ includeMetadataChanges: true }, doc => {
@@ -1143,6 +1199,7 @@ function loadState() {
         }
     }, err => {
         console.error("Firestore Error:", err);
+        recordSystemProblem('Cloud sync', `Firestore listener failed: ${err?.message || err}`, { severity: 'error' });
         clearTimeout(loadTimeout);
         hasCompletedInitialCloudSync = true;
         isHydrated = true;
@@ -1367,6 +1424,10 @@ window.doLogin = async function (event) {
             try {
                 const authResult = await firebase.auth().signInWithEmailAndPassword(email, pass);
                 authUser = authResult.user;
+                // Wait until the fresh Firebase ID token is available before the
+                // following Firestore read. Without this, a first login can race
+                // the SDK's auth-state propagation and be rejected by the rules.
+                await authUser.getIdToken();
             } catch (authErr) {
                 console.warn("[Auth] Firebase Auth failed, attempting database fallback login:", authErr);
                 
@@ -1585,7 +1646,7 @@ function applyTheme(theme) {
             'olive-cream': '#596B2F',
             'charcoal-green': '#111815',
             light: '#286140',
-            dark: '#111815'
+            dark: '#050505'
         };
         themeColor.setAttribute('content', colors[nextTheme] || colors[DEFAULT_THEME]);
     }
@@ -1623,6 +1684,7 @@ async function fetchWeather(options = {}) {
 
     if (!config?.lat || !config?.lon) {
         console.error('[Weather] Missing weather coordinates', config);
+        recordSystemProblem('Weather', 'Weather location coordinates are missing.', { severity: 'warning' });
         lastWeatherFetch = 0;
         renderWeatherOffline(config?.locationName || 'Location not configured', 'Location not configured');
         return null;
@@ -1696,6 +1758,7 @@ async function fetchWeather(options = {}) {
         return state.lastWeather;
     } catch (error) {
         console.error('[Weather] Weather fetch failed', error);
+        recordSystemProblem('Weather', error?.message || 'Weather failed to load', { severity: 'warning' });
         lastWeatherFetch = 0;
         renderWeatherOffline(locationName, error?.message || 'Weather failed to load');
         return { error: true, message: error?.message || 'Weather failed to load' };
@@ -2754,74 +2817,198 @@ window.forceRecoverAttendance = async function () {
 };
 
 // === ENHANCED EXPORT SYSTEM ===
-function buildAttendanceSheetRows(entries) {
-    if (!entries.length) {
-        return [{
-            Date: 'No Records',
-            Farm: '',
-            Worker: '',
-            'Work Type': '',
-            'Daily Wage': '',
-            'Total Earned': ''
-        }];
+function safeSpreadsheetValue(value) {
+    if (value === null || value === undefined) return '';
+    if (typeof value === 'string' && /^[=+\-@]/.test(value.trimStart())) return `'${value}`;
+    return value;
+}
+
+function getReportMonthKeys(entries = []) {
+    return Array.from(new Set(entries.filter(entry => isValidISODateKey(entry?.date)).map(entry => entry.date.slice(0, 7)))).sort();
+}
+
+function getExcelColumnName(index) {
+    let value = index + 1;
+    let result = '';
+    while (value > 0) {
+        const remainder = (value - 1) % 26;
+        result = String.fromCharCode(65 + remainder) + result;
+        value = Math.floor((value - 1) / 26);
     }
+    return result;
+}
 
-    const groupedByDate = {};
-    entries.forEach(entry => {
-        if (!groupedByDate[entry.date]) {
-            groupedByDate[entry.date] = [];
-        }
-        groupedByDate[entry.date].push(entry);
-    });
+function getMasterSheetRows(farms = [], workers = []) {
+    return {
+        farms: Object.fromEntries(farms.map((farm, index) => [farm.id, index + 2])),
+        workers: Object.fromEntries(workers.map((worker, index) => [worker.id, index + 2]))
+    };
+}
 
-    const rows = [];
-    Object.keys(groupedByDate).sort().forEach(date => {
-        // Add date header row
-        rows.push({
-            Date: window.formatDateToDDMMYYYY ? window.formatDateToDDMMYYYY(date) : date,
-            Farm: '---',
-            Worker: '---',
-            'Work Type': '---',
-            'Daily Wage': '---',
-            'Total Earned': '---'
-        });
+function buildAttendanceCalendarReport(farms = [], workers = [], attendanceEntries = [], reportRange = null, masterRows = {}) {
+    const values = [], monthRows = [], formulas = [], farmRows = [], rowIndex = {};
+    const months = getReportMonthKeys(attendanceEntries);
+    if (!months.length) return { values: [['Attendance Report - No attendance records']], monthRows, formulas, farmRows, rowIndex };
 
-        // Add attendance rows for this date
-        groupedByDate[date].forEach(entry => {
-            const worker = state.workers.find(x => x.id === entry.workerId);
-            const dailyWage = Number(worker?.dailyWage || 0) || 0;
-            const days = attendanceValueToDays(entry.value);
-            rows.push({
-                Date: '',
-                Farm: entry.farmName || '',
-                Worker: entry.workerName || '',
-                'Work Type': isOvertimeValue(entry.value) ? 'OT' : entry.value,
-                'Daily Wage': dailyWage,
-                'Total Earned': Number((days * dailyWage).toFixed(2))
+    months.forEach(monthKey => {
+        const [year, month] = monthKey.split('-').map(Number);
+        const displayDays = Array.from({ length: new Date(year, month, 0).getDate() }, (_, i) => i + 1)
+            .filter(day => isDateWithinRange(`${monthKey}-${String(day).padStart(2, '0')}`, reportRange));
+        if (!displayDays.length) return;
+        const titleRow = values.length + 1;
+        const monthInfo = { row: titleRow, year, month, displayDays, endRow: titleRow };
+        monthRows.push(monthInfo);
+        values.push([safeSpreadsheetValue(getMonthLabel(monthKey))]);
+        values.push(['Worker Name', ...displayDays.map(day => ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][new Date(Date.UTC(year, month - 1, day)).getUTCDay()]), 'Total Days']);
+        values.push(['', ...displayDays, '']);
+
+        farms.forEach(farm => {
+            const farmRowNumber = values.length + 1;
+            farmRows.push(farmRowNumber);
+            values.push([safeSpreadsheetValue(farm?.name || '')]);
+            const masterFarmRow = masterRows.farms?.[farm.id];
+            if (masterFarmRow) formulas.push({ row: farmRowNumber - 1, col: 0, formula: `='Farms'!$B$${masterFarmRow}`, value: safeSpreadsheetValue(farm?.name || ''), type: 's' });
+            workers.forEach(worker => {
+                const rowNumber = values.length + 1;
+                const farmEntries = attendanceEntries.filter(entry => entry.date.startsWith(monthKey) && entry.farmId === farm.id && entry.workerId === worker.id);
+                const row = [safeSpreadsheetValue(worker?.name || '')];
+                let totalDays = 0, overtimeCount = 0;
+                displayDays.forEach(day => {
+                    const entries = farmEntries.filter(entry => entry.date === `${monthKey}-${String(day).padStart(2, '0')}`);
+                    const dayTotal = entries.reduce((sum, entry) => sum + attendanceValueToDays(entry.value), 0);
+                    totalDays += dayTotal;
+                    overtimeCount += entries.filter(entry => isOvertimeValue(entry.value)).length;
+                    row.push(entries.some(entry => isOvertimeValue(entry.value)) ? 'OT' : (dayTotal || ''));
+                });
+                row.push('');
+                values.push(row);
+                const dayStart = 1, dayEnd = displayDays.length, totalColumn = displayDays.length + 1;
+                const masterWorkerRow = masterRows.workers?.[worker.id];
+                if (masterWorkerRow) formulas.push({ row: rowNumber - 1, col: 0, formula: `='Workers'!$B$${masterWorkerRow}`, value: safeSpreadsheetValue(worker?.name || ''), type: 's' });
+                formulas.push({ row: rowNumber - 1, col: totalColumn, formula: `=SUM(${getExcelColumnName(dayStart)}${rowNumber}:${getExcelColumnName(dayEnd)}${rowNumber})+COUNTIF(${getExcelColumnName(dayStart)}${rowNumber}:${getExcelColumnName(dayEnd)}${rowNumber},"OT")`, value: roundDayValue(totalDays) });
+                rowIndex[`${monthKey}|${farm.id}|${worker.id}`] = { row: rowNumber, dayStart, dayEnd, totalColumn, totalDays: roundDayValue(totalDays), overtimeCount };
             });
         });
-
-        // Add empty row as separator
-        rows.push({
-            Date: '',
-            Farm: '',
-            Worker: '',
-            'Work Type': '',
-            'Daily Wage': '',
-            'Total Earned': '',
-            'Payment Cycle ID': '',
-            'Payment Status': ''
-        });
+        values.push([]);
+        monthInfo.endRow = values.length;
     });
+    return { values, monthRows, formulas, farmRows, rowIndex };
+}
 
-    return rows;
+function buildPaymentLedgerReport(farms = [], workers = [], attendanceEntries = [], attendanceReport = null, masterRows = {}) {
+    const values = [], monthRows = [], formulas = [], merges = [];
+    const months = getReportMonthKeys(attendanceEntries);
+    if (!months.length) return { values: [['Payment Report - No attendance records']], monthRows, formulas, merges };
+    months.forEach(monthKey => {
+        const titleRow = values.length + 1;
+        monthRows.push(titleRow);
+        values.push([safeSpreadsheetValue(getMonthLabel(monthKey))]);
+        // Farm names appear only in this upper, merged section row.
+        const groupRow = ['', '', '', ''];
+        farms.forEach(farm => groupRow.push(safeSpreadsheetValue(farm?.name || ''), ''));
+        groupRow.push('Total', '');
+        values.push(groupRow);
+        farms.forEach((farm, index) => {
+            const masterFarmRow = masterRows.farms?.[farm.id];
+            if (masterFarmRow) formulas.push({ row: titleRow, col: 4 + index * 2, formula: `='Farms'!$B$${masterFarmRow}`, value: safeSpreadsheetValue(farm?.name || ''), type: 's' });
+        });
+        values.push(['Month', 'Name', 'Wages', 'OT Charge', ...farms.flatMap(() => ['W. Days', 'Amount']), 'W. Days', 'Amount']);
+        const paymentStartRow = values.length + 1;
+        const monthlyTotals = Array(4 + farms.length * 2 + 2).fill(0);
+        workers.forEach(worker => {
+            const rowNumber = values.length + 1;
+            const row = [monthKey, safeSpreadsheetValue(worker?.name || ''), Number(worker?.dailyWage || 0) || 0, Number(worker?.overtimeCharge || 0) || 0];
+            const masterWorkerRow = masterRows.workers?.[worker.id];
+            if (masterWorkerRow) {
+                formulas.push({ row: rowNumber - 1, col: 1, formula: `='Workers'!$B$${masterWorkerRow}`, value: safeSpreadsheetValue(worker?.name || ''), type: 's' });
+                formulas.push({ row: rowNumber - 1, col: 2, formula: `='Workers'!$D$${masterWorkerRow}`, value: Number(worker?.dailyWage || 0) || 0 });
+                formulas.push({ row: rowNumber - 1, col: 3, formula: `='Workers'!$E$${masterWorkerRow}`, value: Number(worker?.overtimeCharge || 0) || 0 });
+            }
+            const dayCells = [], amountCells = [];
+            farms.forEach(farm => {
+                const source = attendanceReport?.rowIndex?.[`${monthKey}|${farm.id}|${worker.id}`];
+                const dayColumn = row.length, amountColumn = dayColumn + 1;
+                row.push('', '');
+                if (source) {
+                    const daysRange = `'Attendance'!${getExcelColumnName(source.dayStart)}${source.row}:${getExcelColumnName(source.dayEnd)}${source.row}`;
+                    const amount = roundCurrency(source.totalDays * (Number(worker?.dailyWage || 0) || 0) + source.overtimeCount * (Number(worker?.overtimeCharge || 0) || 0));
+                    formulas.push({ row: rowNumber - 1, col: dayColumn, formula: `='Attendance'!${getExcelColumnName(source.totalColumn)}${source.row}`, value: source.totalDays });
+                    formulas.push({ row: rowNumber - 1, col: amountColumn, formula: `=${getExcelColumnName(dayColumn)}${rowNumber}*$C${rowNumber}+COUNTIF(${daysRange},"OT")*$D${rowNumber}`, value: amount });
+                    monthlyTotals[dayColumn] += source.totalDays;
+                    monthlyTotals[amountColumn] += amount;
+                }
+                dayCells.push(`${getExcelColumnName(dayColumn)}${rowNumber}`);
+                amountCells.push(`${getExcelColumnName(amountColumn)}${rowNumber}`);
+            });
+            const totalDaysColumn = row.length, totalAmountColumn = row.length + 1;
+            const days = roundDayValue(farms.reduce((sum, farm) => sum + Number(attendanceReport?.rowIndex?.[`${monthKey}|${farm.id}|${worker.id}`]?.totalDays || 0), 0));
+            const amount = roundCurrency(farms.reduce((sum, farm) => {
+                const source = attendanceReport?.rowIndex?.[`${monthKey}|${farm.id}|${worker.id}`];
+                return sum + Number(source?.totalDays || 0) * (Number(worker?.dailyWage || 0) || 0) + Number(source?.overtimeCount || 0) * (Number(worker?.overtimeCharge || 0) || 0);
+            }, 0));
+            row.push('', '');
+            formulas.push({ row: rowNumber - 1, col: totalDaysColumn, formula: `=SUM(${dayCells.join(',')})`, value: days });
+            formulas.push({ row: rowNumber - 1, col: totalAmountColumn, formula: `=SUM(${amountCells.join(',')})`, value: amount });
+            monthlyTotals[totalDaysColumn] += days;
+            monthlyTotals[totalAmountColumn] += amount;
+            values.push(row);
+        });
+        const totalRow = values.length + 1, totalColumns = monthlyTotals.length;
+        values.push(['Total', ...Array(totalColumns - 1).fill('')]);
+        for (let col = 4; col < totalColumns; col++) formulas.push({ row: totalRow - 1, col, formula: `=SUM(${getExcelColumnName(col)}${paymentStartRow}:${getExcelColumnName(col)}${totalRow - 1})`, value: roundCurrency(monthlyTotals[col]) });
+        farms.forEach((_, index) => merges.push({ row: titleRow + 1, startCol: 4 + index * 2, endCol: 5 + index * 2 }));
+        merges.push({ row: titleRow + 1, startCol: 4 + farms.length * 2, endCol: 5 + farms.length * 2 });
+        values.push([]);
+    });
+    return { values, monthRows, formulas, merges };
 }
 
 function buildSheet(data) {
-    return XLSX.utils.json_to_sheet(Array.isArray(data) ? data : []);
+    return XLSX.utils.json_to_sheet(Array.isArray(data) ? data.map(row => Object.fromEntries(Object.entries(row).map(([key, value]) => [key, safeSpreadsheetValue(value)]))) : []);
 }
 
-function exportWorkbook({ fileName, farmsData = state.farms, workersData = state.workers, attendanceEntries = [], isDateExport = false }) {
+function buildReportSheet(layout, type) {
+    const ws = XLSX.utils.aoa_to_sheet(layout.values.map(row => row.map(safeSpreadsheetValue)));
+    const width = type === 'attendance' ? 33 : Math.max(6, ...layout.values.map(row => row.length));
+    ws['!cols'] = type === 'attendance' ? [{ wch: 20 }, ...Array.from({ length: 31 }, () => ({ wch: 5 })), { wch: 12 }] : [{ wch: 12 }, { wch: 20 }, { wch: 11 }, { wch: 11 }, ...Array.from({ length: width - 4 }, () => ({ wch: 12 }))];
+    ws['!merges'] = (layout.monthRows || []).map(item => ({ s: { r: (typeof item === 'number' ? item : item.row) - 1, c: 0 }, e: { r: (typeof item === 'number' ? item : item.row) - 1, c: width - 1 } })).concat((layout.merges || []).map(item => ({ s: { r: item.row - 1, c: item.startCol }, e: { r: item.row - 1, c: item.endCol } })));
+    (layout.formulas || []).forEach(item => {
+        const address = XLSX.utils.encode_cell({ r: item.row, c: item.col });
+        ws[address] = {
+            t: item.type || 'n',
+            f: String(item.formula).replace(/^=/, ''),
+            v: item.type === 's' ? String(item.value || '') : (Number(item.value) || 0)
+        };
+    });
+    const setStyle = (row, col, style) => {
+        const address = XLSX.utils.encode_cell({ r: row, c: col });
+        ws[address] = { ...(ws[address] || { t: 'z' }), s: style };
+    };
+    const titleStyle = { fill: { fgColor: { rgb: '2F5D3A' } }, font: { bold: true, color: { rgb: 'FFFFFF' } }, alignment: { horizontal: 'center' } };
+    const headerStyle = { fill: { fgColor: { rgb: 'FFF200' } }, font: { bold: true }, alignment: { horizontal: 'center' } };
+    (layout.monthRows || []).forEach(item => {
+        const month = typeof item === 'number' ? { row: item } : item;
+        const titleRow = month.row - 1;
+        for (let col = 0; col < width; col++) setStyle(titleRow, col, titleStyle);
+        if (type === 'attendance') {
+            for (let col = 0; col < width; col++) setStyle(titleRow + 1, col, headerStyle);
+            (month.displayDays || []).forEach((day, index) => {
+                if (new Date(Date.UTC(month.year, month.month - 1, day)).getUTCDay() === 0) {
+                    for (let row = titleRow + 1; row < month.endRow - 1; row++) setStyle(row, index + 1, { fill: { fgColor: { rgb: 'FF0000' } } });
+                }
+            });
+        } else {
+            for (let col = 0; col < width; col++) { setStyle(titleRow + 1, col, headerStyle); setStyle(titleRow + 2, col, headerStyle); }
+            for (let col = 4; col < width - 2; col += 2) setStyle(titleRow + 1, col, { fill: { fgColor: { rgb: 'FFF200' } }, font: { bold: true, color: { rgb: 'FF0000' } }, alignment: { horizontal: 'center' } });
+        }
+    });
+    (layout.farmRows || []).forEach(row => {
+        for (let col = 0; col < width; col++) setStyle(row - 1, col, { fill: { fgColor: { rgb: 'FFF200' } }, font: { bold: true, color: { rgb: '000000' } } });
+    });
+    return ws;
+}
+
+function exportWorkbook({ fileName, farmsData = state.farms, workersData = state.workers, attendanceEntries = [], reportRange = null, isDateExport = false }) {
     if (typeof XLSX === 'undefined') {
         showToast(t('recovery.excelLibraryMissing', true));
         return false;
@@ -2847,42 +3034,15 @@ function exportWorkbook({ fileName, farmsData = state.farms, workersData = state
         'IFSC': w.ifsc || 'N/A'
     }));
 
-    const formattedPayments = workersData.map(w => {
-        const stats = typeof calculateWorkerStats === 'function' ? calculateWorkerStats(w.id) : { totalEarned: 0, pendingAmount: 0, totalDays: 0, paidAmount: 0, loanAmount: 0 };
-
-        if (isDateExport) {
-            const workerEntries = attendanceEntries.filter(e => e.workerId === w.id);
-            let earnedForRange = 0;
-            workerEntries.forEach(e => {
-                let amount = 0;
-                if (e.value === '1') amount = w.dailyWage || 0;
-                else if (e.value === '0.5') amount = (w.dailyWage || 0) / 2;
-                else if (e.value === 'ot') amount = w.overtimeCharge || 0;
-                earnedForRange += amount;
-            });
-            return {
-                'Worker Name': w.name,
-                'Earned': earnedForRange,
-                'Loan Remaining': stats.loanAmount || 0,
-                'Pending Amount': stats.pendingAmount || 0
-            };
-        } else {
-            return {
-                'Worker Name': w.name,
-                'Daily Wage': w.dailyWage || 0,
-                'Total Days Worked': stats.totalDays || 0,
-                'Total Earned': stats.totalEarned || 0,
-                'Paid Amount': stats.paidAmount || 0,
-                'Loan Balance': stats.loanAmount || 0,
-                'Pending Payout': stats.pendingAmount || 0
-            };
-        }
-    });
-
+    const masterRows = getMasterSheetRows(farmsData, workersData);
+    const attendanceReport = buildAttendanceCalendarReport(farmsData, workersData, attendanceEntries, reportRange, masterRows);
+    const paymentReport = buildPaymentLedgerReport(farmsData, workersData, attendanceEntries, attendanceReport, masterRows);
+    XLSX.utils.book_append_sheet(wb, buildReportSheet(attendanceReport, 'attendance'), "Attendance");
+    XLSX.utils.book_append_sheet(wb, buildReportSheet(paymentReport, 'payment'), "Payment");
     XLSX.utils.book_append_sheet(wb, buildSheet(formattedFarms), "Farms");
     XLSX.utils.book_append_sheet(wb, buildSheet(formattedWorkers), "Workers");
-    XLSX.utils.book_append_sheet(wb, buildSheet(formattedPayments), "Payment");
-    XLSX.utils.book_append_sheet(wb, buildSheet(buildAttendanceSheetRows(attendanceEntries)), "Attendance");
+    wb.Workbook = wb.Workbook || {};
+    wb.Workbook.CalcPr = { calcMode: 'auto', fullCalcOnLoad: true, forceFullCalc: true };
     XLSX.writeFile(wb, fileName);
     return true;
 }
@@ -3681,6 +3841,7 @@ window.downloadExcelReport = function (opts = {}) {
         farmsData: farmRows,
         workersData: workerRows,
         attendanceEntries,
+        reportRange: range,
         isDateExport: scope !== 'all'
     });
 };
@@ -3699,6 +3860,7 @@ window.exportAttendanceExcel = function () {
         farmsData: (farmId && farmId !== 'all') ? visibleFarms.filter(f => f.id === farmId) : visibleFarms,
         workersData: visibleWorkers.filter(w => attendanceEntries.some(entry => entry.workerId === w.id)),
         attendanceEntries,
+        reportRange: range,
         isDateExport: true
     });
 };
@@ -5137,24 +5299,58 @@ function updateGreetings() {
  * Load AI config (Gemini API keys) from Firestore into memory.
  * Called after login/hydration so all users share admin-saved keys.
  */
+function parseGeminiApiKeys(value) {
+    const rawValues = (Array.isArray(value) ? value : [value])
+        .flatMap(item => String(item || '').split(/[\n,;]+/g));
+    const seen = new Set();
+    return rawValues
+        .map(cleanText)
+        .filter(Boolean)
+        .filter(key => {
+            if (seen.has(key)) return false;
+            seen.add(key);
+            return true;
+        });
+}
+
 async function loadAiConfig() {
-    try {
-        const snap = await db.collection('appSettings').doc('aiConfig').get();
-        if (snap.exists) {
-            const data = snap.data();
-            const keys = Array.isArray(data.geminiKeys) ? data.geminiKeys.filter(k => typeof k === 'string' && k.trim()) : [];
-            _cachedAiKeys = keys;
-            console.log('[AI] Loaded', keys.length, 'API key(s) from Firestore.');
-        } else {
-            _cachedAiKeys = [];
-            console.log('[AI] No AI config found in Firestore yet.');
+    if (!currentUser) return _cachedAiKeys;
+    if (_aiConfigLoadPromise) return _aiConfigLoadPromise;
+
+    _aiConfigLoadPromise = (async () => {
+        try {
+            const snap = await db.collection('appSettings').doc('aiConfig').get();
+            if (snap.exists) {
+                const data = snap.data();
+                const keys = parseGeminiApiKeys(data.geminiKeys || []);
+                _cachedAiKeys = keys;
+                console.log('[AI] Loaded', keys.length, 'API key(s) from Firestore.');
+            } else {
+                _cachedAiKeys = [];
+                console.log('[AI] No AI config found in Firestore yet.');
+            }
+        } catch (e) {
+            console.warn('[AI] Could not load AI config from Firestore.', e.message);
+            recordSystemProblem('AI configuration', e?.message || 'Could not load Gemini API keys from Firestore.', { severity: 'warning' });
+            try {
+                localStorage.removeItem('chandragiri_gemini_keys');
+            } catch (_error) {
+                // Best effort cleanup only.
+            }
         }
-    } catch (e) {
-        console.warn('[AI] Could not load AI config from Firestore.', e.message);
-        // Clear unsafe legacy local storage fallback
-        localStorage.removeItem('chandragiri_gemini_keys');
-        _cachedAiKeys = [];
+        return _cachedAiKeys;
+    })();
+
+    try {
+        return await _aiConfigLoadPromise;
+    } finally {
+        _aiConfigLoadPromise = null;
     }
+}
+
+async function getAiKeysForRequest() {
+    if (_cachedAiKeys.length > 0) return _cachedAiKeys;
+    return loadAiConfig();
 }
 
 /**
@@ -5198,6 +5394,14 @@ window.toggleAiSettings = function(force) {
     }
 };
 
+// Supports the chat header's minimize control and the floating-chat layout.
+window.toggleAiChat = function(force) {
+    const chatWindow = document.getElementById('ai-chat-window');
+    if (!chatWindow) return;
+    const isOpen = typeof force === 'boolean' ? force : !chatWindow.classList.contains('open');
+    chatWindow.classList.toggle('open', isOpen);
+};
+
 window.saveAiApiKey = async function() {
     // ADMIN-ONLY: Only admin can save API keys.
     if (!currentUser?.isAdmin) {
@@ -5206,7 +5410,7 @@ window.saveAiApiKey = async function() {
     }
     const input = document.getElementById('ai-chat-api-key');
     if (!input) return;
-    const keys = input.value.split('\n').map(k => k.trim()).filter(k => k.length > 0);
+    const keys = parseGeminiApiKeys(input.value);
     // Update in-memory cache immediately.
     _cachedAiKeys = keys;
     // Ensure old unsafe local storage keys are removed
@@ -5228,11 +5432,105 @@ window.saveAiApiKey = async function() {
 };
 
 let aiChatHistory = [];
+let pendingAiAction = null;
+
+const AI_CONFIRMATION_APPROVALS = new Set(['yes', 'y', 'confirm', 'ok', 'okay', 'sure', 'do it', 'proceed']);
+const AI_CONFIRMATION_REJECTIONS = new Set(['no', 'n', 'cancel', 'stop', 'dont', "don't", 'do not']);
+const AI_MUTATING_TOOL_NAMES = new Set([
+    'markAttendance',
+    'addWorker',
+    'updateWorker',
+    'deleteWorker',
+    'addFarm',
+    'deleteFarm',
+    'recordPayment',
+    'giveLoan',
+    'repayLoan',
+    'clearAttendance',
+    'triggerBackup',
+    'syncGoogleSheets',
+    'setTheme',
+    'setLanguage'
+]);
+
+function formatAiToolArgs(args = {}) {
+    return Object.entries(args || {})
+        .filter(([, value]) => value !== undefined && value !== null && cleanText(value) !== '')
+        .map(([key, value]) => `${key}: ${value}`)
+        .join(', ');
+}
+
+function getAiActionLabel(name, args = {}) {
+    switch (name) {
+        case 'markAttendance':
+            return `mark ${args.workerName || 'worker'} as ${args.value || 'attendance'} at ${args.farmName || 'farm'} on ${args.dateStr || getTodayLocalISO()}`;
+        case 'addWorker':
+            return `create worker ${args.name || '(name missing)'}`;
+        case 'updateWorker':
+            return `update worker ${args.workerName || '(worker missing)'}`;
+        case 'deleteWorker':
+            return `delete worker ${args.workerName || '(worker missing)'}`;
+        case 'addFarm':
+            return `create farm ${args.name || '(name missing)'}`;
+        case 'deleteFarm':
+            return `delete farm ${args.farmName || '(farm missing)'}`;
+        case 'recordPayment':
+            return `record payment of ${formatCurrency(Number(args.amount) || 0)} for ${args.workerName || 'worker'}`;
+        case 'giveLoan':
+            return `give loan of ${formatCurrency(Number(args.amount) || 0)} to ${args.workerName || 'worker'}`;
+        case 'repayLoan':
+            return `record loan repayment of ${formatCurrency(Number(args.amount) || 0)} for ${args.workerName || 'worker'}`;
+        case 'clearAttendance':
+            return `clear attendance for ${args.farmName || 'farm'} on ${args.dateStr || '(date missing)'}`;
+        case 'triggerBackup':
+            return 'create/download a full Excel backup';
+        case 'syncGoogleSheets':
+            return 'sync data to Google Sheets';
+        case 'setTheme':
+            return `change theme to ${args.theme || '(theme missing)'}`;
+        case 'setLanguage':
+            return `change language to ${args.language || '(language missing)'}`;
+        default:
+            return `${name}${formatAiToolArgs(args) ? ` (${formatAiToolArgs(args)})` : ''}`;
+    }
+}
+
+function appendAiAssistantMessage(message, options = {}) {
+    const msgContainer = document.getElementById('ai-chat-messages');
+    if (!msgContainer) return;
+    const formattedHtml = escapeHtml(message)
+        .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
+        .replace(/\*(.*?)\*/g, '<em>$1</em>')
+        .replace(/\n/g, '<br/>');
+
+    const aiRow = document.createElement('div');
+    aiRow.className = 'ai-chat-row assistant';
+    aiRow.innerHTML = `
+        <div class="ai-chat-row-avatar"${options.error ? ' style="color:red;border-color:red;"' : ''}>${options.error ? '!' : '<img src="logo-clean.png" alt="AI">'}</div>
+        <div class="ai-chat-row-content ai-chat-bubble assistant">
+            ${formattedHtml}
+        </div>
+    `;
+    msgContainer.appendChild(aiRow);
+    msgContainer.scrollTop = msgContainer.scrollHeight;
+}
+
+function isAiConfirmationApproval(text) {
+    const answer = cleanText(text).toLowerCase().replace(/[.!?]+$/g, '');
+    return AI_CONFIRMATION_APPROVALS.has(answer) ||
+        Array.from(AI_CONFIRMATION_APPROVALS).some(token => answer.startsWith(`${token} `));
+}
+
+function isAiConfirmationRejection(text) {
+    const answer = cleanText(text).toLowerCase().replace(/[.!?]+$/g, '');
+    return AI_CONFIRMATION_REJECTIONS.has(answer) ||
+        Array.from(AI_CONFIRMATION_REJECTIONS).some(token => answer.startsWith(`${token} `));
+}
 
 async function callGeminiApi(prompt, contextStr, toolsConfig) {
     // Keys come from the Firestore-synced in-memory cache, NOT from localStorage.
     // This ensures all accounts always use the same admin-saved keys.
-    const keys = _cachedAiKeys;
+    const keys = await getAiKeysForRequest();
 
     if (keys.length === 0) {
         return { error: true, message: "No API keys configured. Please ask an admin to add them in Settings." };
@@ -5285,6 +5583,7 @@ async function callGeminiApi(prompt, contextStr, toolsConfig) {
     // Auto-save keys to Firestore once per session (admin only) so no key
     // changes are lost if the AI became unavailable mid-session.
     _autoSaveAiKeysOnOffline();
+    recordSystemProblem('AI assistant', `Gemini request failed for all configured keys. Last error: ${lastError || 'Unknown error'}`, { severity: 'error' });
 
     return { error: true, message: "Try again later" };
 }
@@ -5293,10 +5592,225 @@ function generateId() {
     return Math.random().toString(36).slice(2, 9) + Date.now();
 }
 
+function collectDataIntegrityIssues(sourceState = state) {
+    const issues = [];
+    const addIssue = message => {
+        if (issues.length < 8) issues.push(message);
+    };
+
+    if (!sourceState || typeof sourceState !== 'object') {
+        addIssue('App state is not available.');
+        return issues;
+    }
+
+    const workers = Array.isArray(sourceState.workers) ? sourceState.workers : [];
+    const farms = Array.isArray(sourceState.farms) ? sourceState.farms : [];
+    const attendance = sourceState.attendance && typeof sourceState.attendance === 'object' ? sourceState.attendance : {};
+
+    if (!Array.isArray(sourceState.workers)) addIssue('Workers list is not loaded correctly.');
+    if (!Array.isArray(sourceState.farms)) addIssue('Farms list is not loaded correctly.');
+    if (!sourceState.attendance || typeof sourceState.attendance !== 'object') addIssue('Attendance records are not loaded correctly.');
+
+    const workerIds = new Set(workers.map(w => cleanText(w?.id)).filter(Boolean));
+    const farmIds = new Set(farms.map(f => cleanText(f?.id)).filter(Boolean));
+    const deletedWorkerIds = new Set(Object.keys(sourceState.deletedWorkers || {}));
+
+    workers.forEach((worker, index) => {
+        if (!worker?.id) addIssue(`Worker row ${index + 1} is missing an ID.`);
+        if (!cleanText(worker?.name)) addIssue(`Worker ${worker?.id || index + 1} is missing a name.`);
+        if (Number(worker?.dailyWage) < 0) addIssue(`Worker ${worker?.name || worker?.id || index + 1} has a negative daily wage.`);
+        if (Number(worker?.initialDebt) < 0) addIssue(`Worker ${worker?.name || worker?.id || index + 1} has negative initial debt.`);
+    });
+
+    Object.keys(attendance).forEach(date => {
+        if (!isValidISODateKey(date)) addIssue(`Attendance has an invalid date key: ${date}.`);
+        const farmMap = attendance[date];
+        if (!farmMap || typeof farmMap !== 'object') {
+            addIssue(`Attendance for ${date} is not structured correctly.`);
+            return;
+        }
+        Object.keys(farmMap).forEach(farmId => {
+            if (farmIds.size && !farmIds.has(farmId)) addIssue(`Attendance references missing farm ID ${farmId} on ${date}.`);
+            const workerMap = farmMap[farmId];
+            if (!workerMap || typeof workerMap !== 'object') {
+                addIssue(`Attendance for farm ${farmId} on ${date} is not structured correctly.`);
+                return;
+            }
+            Object.keys(workerMap).forEach(workerId => {
+                if (deletedWorkerIds.has(workerId)) addIssue(`Attendance still references deleted worker ID ${workerId} on ${date}.`);
+                else if (workerIds.size && !workerIds.has(workerId)) addIssue(`Attendance references missing worker ID ${workerId} on ${date}.`);
+            });
+        });
+    });
+
+    return issues;
+}
+
+function collectSystemHealthDiagnostics() {
+    const diagnostics = [];
+    const addDiagnostic = (severity, area, message) => {
+        diagnostics.push({ severity, area, message: maskSensitiveText(message) });
+    };
+
+    const online = typeof navigator === 'undefined' ? true : navigator.onLine !== false;
+    const sheetsConfig = getGoogleSheetsConfig();
+
+    if (!currentUser) addDiagnostic('warning', 'Session', 'No active user session is available.');
+    if (!online) addDiagnostic('error', 'Network', 'The browser reports that it is offline.');
+    if (!isHydrated) addDiagnostic('warning', 'Data loading', 'App data has not finished loading yet, so answers may be incomplete.');
+    if (isUsingLocalFallback) addDiagnostic('warning', 'Cloud sync', 'The app is using fallback data because fresh cloud data was not available.');
+    if (hasPendingLocalChanges) addDiagnostic('warning', 'Cloud sync', 'There are local changes waiting to be confirmed by Firestore.');
+    if (currentUser?.isDemo) addDiagnostic('info', 'Demo account', 'This is a sandbox demo session; changes do not write to live business data.');
+    if (_cachedAiKeys.length === 0) addDiagnostic('warning', 'AI configuration', 'No Gemini API keys are currently loaded in this session.');
+    if (_aiOfflineDetected) addDiagnostic('warning', 'AI service', 'A recent AI request failed or the AI service appeared unavailable.');
+    if (!state.weatherConfig?.lat || !state.weatherConfig?.lon) {
+        addDiagnostic('warning', 'Weather', 'Weather location coordinates are not configured.');
+    } else if (!state.lastWeather) {
+        addDiagnostic('info', 'Weather', 'Current weather has not loaded yet.');
+    }
+    if (!sheetsConfig.webhookUrl) addDiagnostic('info', 'Google Sheets', 'Google Sheets sync is not configured.');
+
+    collectDataIntegrityIssues().forEach(issue => addDiagnostic('error', 'Data integrity', issue));
+    getRecentSystemProblems(5).forEach(problem => {
+        const countText = problem.count > 1 ? ` (${problem.count} times)` : '';
+        addDiagnostic(problem.severity, problem.source, `${problem.message}${countText}`);
+    });
+
+    if (diagnostics.length === 0) {
+        addDiagnostic('ok', 'System', 'No active system problems are detected right now.');
+    }
+
+    return diagnostics.slice(0, 14);
+}
+
+function buildSystemHealthContext() {
+    const diagnostics = collectSystemHealthDiagnostics();
+    let ctx = "=== SYSTEM HEALTH AND PROBLEMS ===\n";
+    ctx += `Logged in user: ${currentUser?.username || 'none'}${currentUser?.isAdmin ? ' (admin)' : ''}${currentUser?.isDemo ? ' (demo)' : ''}\n`;
+    ctx += `Cloud data loaded: ${isHydrated ? 'yes' : 'no'}; fallback mode: ${isUsingLocalFallback ? 'yes' : 'no'}; pending cloud changes: ${hasPendingLocalChanges ? 'yes' : 'no'}\n`;
+    ctx += `AI keys loaded in this session: ${_cachedAiKeys.length}; browser online: ${(typeof navigator === 'undefined' || navigator.onLine !== false) ? 'yes' : 'no'}\n`;
+    ctx += "Current diagnostics:\n";
+    diagnostics.forEach(item => {
+        ctx += `- [${item.severity}] ${item.area}: ${item.message}\n`;
+    });
+    ctx += "\n";
+    return ctx;
+}
+
+function getVisibleAttendanceSnapshot() {
+    const visibleWorkers = window.getVisibleWorkers ? window.getVisibleWorkers() : (state.workers || []);
+    const visibleFarms = window.getVisibleFarms ? window.getVisibleFarms() : (state.farms || []);
+    const workerIds = new Set(visibleWorkers.map(worker => cleanText(worker?.id)).filter(Boolean));
+    const farmIds = new Set(visibleFarms.map(farm => cleanText(farm?.id)).filter(Boolean));
+    const workerNamesById = new Map(visibleWorkers.map(worker => [cleanText(worker?.id), cleanText(worker?.name) || cleanText(worker?.id)]));
+    const farmNamesById = new Map(visibleFarms.map(farm => [cleanText(farm?.id), cleanText(farm?.name) || cleanText(farm?.id)]));
+    const dates = Object.keys(state.attendance || {}).filter(isValidISODateKey).sort();
+    const byDate = new Map();
+
+    dates.forEach(date => {
+        const farmMap = state.attendance?.[date] || {};
+        Object.keys(farmMap).forEach(farmId => {
+            if (farmIds.size && !farmIds.has(farmId)) return;
+            const workerMap = farmMap[farmId] || {};
+            Object.keys(workerMap).forEach(workerId => {
+                if (workerIds.size && !workerIds.has(workerId)) return;
+                const value = normalizeAttendanceValue(workerMap[workerId]);
+                if (!hasAttendanceWork(value)) return;
+                if (!byDate.has(date)) byDate.set(date, []);
+                byDate.get(date).push({
+                    date,
+                    farmId,
+                    farmName: farmNamesById.get(farmId) || t('common.deletedFarm', { id: farmId }),
+                    workerId,
+                    workerName: workerNamesById.get(workerId) || t('common.deletedWorker', { id: workerId }),
+                    value,
+                    days: attendanceValueToDays(value)
+                });
+            });
+        });
+    });
+
+    return {
+        visibleWorkers,
+        visibleFarms,
+        workerIds,
+        dates,
+        byDate
+    };
+}
+
+function getAttendanceCoverageForDate(snapshot, date) {
+    const entries = snapshot.byDate.get(date) || [];
+    const presentWorkerIds = new Set(entries.map(entry => entry.workerId));
+    const totalWorkers = snapshot.workerIds.size;
+    return {
+        date,
+        entries,
+        presentWorkerIds,
+        presentCount: presentWorkerIds.size,
+        totalWorkers,
+        allPresent: totalWorkers > 0 && presentWorkerIds.size === totalWorkers
+    };
+}
+
+function buildAttendanceHistoryAnswer(query = 'summary') {
+    const snapshot = getVisibleAttendanceSnapshot();
+    const workedDates = Array.from(snapshot.byDate.keys()).sort();
+    if (!workedDates.length) {
+        return 'No attendance records are currently available for the workers and farms you can see.';
+    }
+
+    const lastDate = workedDates[workedDates.length - 1];
+    const lastCoverage = getAttendanceCoverageForDate(snapshot, lastDate);
+    const allPresentDates = workedDates
+        .map(date => getAttendanceCoverageForDate(snapshot, date))
+        .filter(coverage => coverage.allPresent)
+        .map(coverage => coverage.date);
+    const lastAllPresentDate = allPresentDates[allPresentDates.length - 1] || '';
+    const recentDates = workedDates.slice(-5).reverse().map(date => {
+        const coverage = getAttendanceCoverageForDate(snapshot, date);
+        return `- ${formatDateToDDMMYYYY(date)}: ${coverage.presentCount}/${coverage.totalWorkers} workers present`;
+    }).join('\n');
+
+    const normalizedQuery = cleanText(query).toLowerCase();
+    const isAllPresentQuestion = (
+        (normalizedQuery.includes('all') && normalizedQuery.includes('present')) ||
+        normalizedQuery.includes('everyone present') ||
+        normalizedQuery.includes('every worker present') ||
+        normalizedQuery.includes('full attendance')
+    );
+
+    if (isAllPresentQuestion) {
+        if (!lastAllPresentDate) {
+            return `There is no recorded date where all ${lastCoverage.totalWorkers} visible workers were present.\n\nLast attendance date: ${formatDateToDDMMYYYY(lastDate)} (${lastCoverage.presentCount}/${lastCoverage.totalWorkers} workers present).`;
+        }
+        const coverage = getAttendanceCoverageForDate(snapshot, lastAllPresentDate);
+        return `The last day when all visible workers were present was ${formatDateToDDMMYYYY(lastAllPresentDate)}.\n\nWorkers present: ${coverage.presentCount}/${coverage.totalWorkers}.`;
+    }
+
+    return `The last date attendance was recorded was ${formatDateToDDMMYYYY(lastDate)}.\n\nWorkers present that day: ${lastCoverage.presentCount}/${lastCoverage.totalWorkers}.\n\nRecent attendance dates:\n${recentDates}`;
+}
+
+function isAttendanceHistoryQuestion(text) {
+    const query = cleanText(text).toLowerCase();
+    if (!query.includes('attendance') && !query.includes('present')) return false;
+    return (
+        query.includes('last date') ||
+        query.includes('last day') ||
+        query.includes('last time') ||
+        query.includes('recent attendance') ||
+        query.includes('all workers') ||
+        query.includes('everyone present') ||
+        query.includes('every worker present') ||
+        query.includes('full attendance')
+    );
+}
+
 function buildAiContext() {
     let ctx = "You are Chandragiri Assistant, an AI manager for a farm management app.\n";
     ctx += "Today's date is: " + new Date().toISOString().split('T')[0] + "\n";
     ctx += "Current local time is: " + new Date().toLocaleTimeString(window.getCurrentLocale?.() || undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' }) + "\n\n";
+    ctx += buildSystemHealthContext();
     
     if (state.lastWeather) {
         ctx += "=== CURRENT WEATHER ===\n";
@@ -5348,6 +5862,10 @@ function buildAiContext() {
     ctx += "3. You have multiple tools. USE THEM when the user asks to perform an action (e.g. add worker, update worker, delete worker, delete farm, mark attendance, record payment, give loan, repay loan, backup, sync, change theme, set language, get weather).\n";
     ctx += "4. For 'markAttendance', use the exact worker name and farm name. Value can be '1' (full), '0.5' (half), '0' (absent) or 'ot' (overtime).\n";
     ctx += "5. If asked to summarize monthly pending payouts, use the 'getPendingPayouts' tool.\n";
+    ctx += "6. Use the SYSTEM HEALTH AND PROBLEMS section when the user asks about app problems, errors, sync status, AI availability, demo limitations, weather, Google Sheets, or data quality. Also mention a listed problem when it directly affects your answer or an action the user asked you to perform.\n";
+    ctx += "7. Do not invent system problems. If diagnostics say there are no active problems, say that plainly. If the question is unrelated to system health and no listed problem affects the answer, answer normally without adding unnecessary warnings.\n";
+    ctx += "8. When a user asks to create, update, delete, mark attendance, record payments, change settings, sync, or back up data, call the correct tool once with exact arguments. The app will ask the user for confirmation before any data-changing tool is executed.\n";
+    ctx += "9. For attendance-history questions such as last attendance date, last date everyone was present, attendance coverage, or recent attendance dates, use the 'getAttendanceHistoryInsight' tool because RECENT ATTENDANCE only includes a small recent sample.\n";
     
     return ctx;
 }
@@ -5502,6 +6020,16 @@ const aiToolsConfig = {
             parameters: { type: "OBJECT", properties: {} }
         },
         {
+            name: "getAttendanceHistoryInsight",
+            description: "Answer read-only attendance history questions by scanning all visible attendance data, including last attendance date, last date all visible workers were present, and recent attendance coverage.",
+            parameters: {
+                type: "OBJECT",
+                properties: {
+                    query: { type: "STRING", description: "The user's attendance-history question." }
+                }
+            }
+        },
+        {
             name: "getPaymentHistory",
             description: "Retrieve transaction logs (payments, loans given, repayments) for a worker.",
             parameters: {
@@ -5549,10 +6077,11 @@ const aiToolsConfig = {
 
 async function executeMarkAttendance(args) {
     const { workerName, farmName, dateStr, value } = args;
+    const safeDate = isValidISODateKey(dateStr) ? dateStr : getTodayLocalISO();
     const visibleWorkers = window.getVisibleWorkers ? window.getVisibleWorkers() : state.workers;
     const visibleFarms = window.getVisibleFarms ? window.getVisibleFarms() : state.farms;
-    const worker = visibleWorkers.find(w => w.name.toLowerCase() === workerName.toLowerCase());
-    const farm = visibleFarms.find(f => f.name.toLowerCase() === farmName.toLowerCase());
+    const worker = visibleWorkers.find(w => cleanText(w.name).toLowerCase() === cleanText(workerName).toLowerCase());
+    const farm = visibleFarms.find(f => cleanText(f.name).toLowerCase() === cleanText(farmName).toLowerCase());
     
     if (!worker) return `Error: Worker '${workerName}' not found.`;
     if (!farm) return `Error: Farm '${farmName}' not found.`;
@@ -5567,28 +6096,24 @@ async function executeMarkAttendance(args) {
         return `Error: Invalid attendance value '${value}'.`;
     }
 
-    if (!state.attendance[dateStr]) state.attendance[dateStr] = {};
-    if (!state.attendance[dateStr][farm.id]) state.attendance[dateStr][farm.id] = {};
-    
-    if (normalizedValue === '0') {
-        delete state.attendance[dateStr][farm.id][worker.id];
-        // Clean up empty objects
-        if (Object.keys(state.attendance[dateStr][farm.id]).length === 0) {
-            delete state.attendance[dateStr][farm.id];
-        }
-        if (Object.keys(state.attendance[dateStr]).length === 0) {
-            delete state.attendance[dateStr];
-        }
-    } else {
-        state.attendance[dateStr][farm.id][worker.id] = normalizedValue;
+    if (!isAttendanceSelectionAllowed(safeDate, farm.id, worker.id, normalizedValue)) {
+        return `Error: ${worker.name} already has attendance on another farm for ${safeDate}, so this would exceed the daily limit.`;
     }
+
+    const nextFarmEntries = { ...(state.attendance?.[safeDate]?.[farm.id] || {}) };
+    if (normalizedValue === '0') delete nextFarmEntries[worker.id];
+    else nextFarmEntries[worker.id] = normalizedValue;
+    setAttendanceFarmEntries(safeDate, farm.id, nextFarmEntries);
+    workerStatsCache.delete(worker.id);
     
     // Save to local state (which handles firestore sync if online)
     if (typeof saveState === 'function') {
         saveState();
     }
+    persistAttendanceFarmToFirestore(safeDate, farm.id)
+        .catch(e => console.error('AI attendance sync failed:', e));
     
-    return `Successfully marked ${worker.name} as ${getAttendanceStatusLabel(normalizedValue)} at ${farm.name} on ${dateStr}.`;
+    return `Successfully marked ${worker.name} as ${getAttendanceStatusLabel(normalizedValue)} at ${farm.name} on ${safeDate}.`;
 }
 
 async function executeAddWorker(args) {
@@ -5637,9 +6162,10 @@ async function executeRecordPayment(args) {
     if (!currentUser?.permissions?.canEdit) return "Error: No permission to edit data.";
     const { workerName, amount } = args;
     const visibleWorkers = window.getVisibleWorkers ? window.getVisibleWorkers() : state.workers;
-    const worker = visibleWorkers.find(w => w.name.toLowerCase() === workerName.toLowerCase());
+    const worker = visibleWorkers.find(w => cleanText(w.name).toLowerCase() === cleanText(workerName).toLowerCase());
     if (!worker) return `Error: Worker '${workerName}' not found.`;
     const numAmount = Number(amount) || 0;
+    if (numAmount <= 0) return "Error: Payment amount must be greater than zero.";
     
     const previousPaidAmount = Number(worker.paidAmount || 0) || 0;
     const previousLoanAmount = Number(worker.loanAmount || 0) || 0;
@@ -5693,6 +6219,10 @@ async function executeGetPendingPayouts() {
     });
     summary += `\nTotal Pending: ₹${totalPending}`;
     return summary;
+}
+
+async function executeGetAttendanceHistoryInsight(args = {}) {
+    return buildAttendanceHistoryAnswer(args.query || '');
 }
 
 async function executeTriggerBackup() {
@@ -5944,6 +6474,59 @@ async function executeGetWeather() {
     }
 }
 
+async function executeAiToolCall(name, args = {}) {
+    switch (name) {
+        case 'getWeather': return executeGetWeather();
+        case 'markAttendance': return executeMarkAttendance(args);
+        case 'addWorker': return executeAddWorker(args);
+        case 'updateWorker': return executeUpdateWorker(args);
+        case 'deleteWorker': return executeDeleteWorker(args);
+        case 'addFarm': return executeAddFarm(args);
+        case 'deleteFarm': return executeDeleteFarm(args);
+        case 'recordPayment': return executeRecordPayment(args);
+        case 'giveLoan': return executeGiveLoan(args);
+        case 'repayLoan': return executeRepayLoan(args);
+        case 'clearAttendance': return executeClearAttendance(args);
+        case 'getPendingPayouts': return executeGetPendingPayouts();
+        case 'getAttendanceHistoryInsight': return executeGetAttendanceHistoryInsight(args);
+        case 'getPaymentHistory': return executeGetPaymentHistory(args);
+        case 'triggerBackup': return executeTriggerBackup();
+        case 'syncGoogleSheets': return executeSyncGoogleSheets();
+        case 'setTheme': return executeSetTheme(args);
+        case 'setLanguage': return executeSetLanguage(args);
+        default: return `Error: Tool '${name}' is not recognized.`;
+    }
+}
+
+async function runPendingAiAction(userText) {
+    if (!pendingAiAction) return false;
+
+    if (isAiConfirmationRejection(userText)) {
+        const cancelledLabel = getAiActionLabel(pendingAiAction.name, pendingAiAction.args);
+        pendingAiAction = null;
+        appendAiAssistantMessage(`Cancelled. I did not ${cancelledLabel}.`);
+        return true;
+    }
+
+    if (!isAiConfirmationApproval(userText)) {
+        appendAiAssistantMessage(`Please confirm the pending action with "yes" or cancel it with "no".\n\nPending action: ${getAiActionLabel(pendingAiAction.name, pendingAiAction.args)}`);
+        return true;
+    }
+
+    const action = pendingAiAction;
+    pendingAiAction = null;
+    const funcResult = await executeAiToolCall(action.name, action.args);
+    appendAiAssistantMessage(`*Action completed:*\n\n${funcResult}`);
+
+    aiChatHistory.push({ role: "user", parts: [{ text: userText }] });
+    aiChatHistory.push({ role: "model", parts: [{ text: `Action completed: ${funcResult}` }] });
+
+    if (typeof renderAll === 'function') {
+        setTimeout(() => renderAll(), 100);
+    }
+    return true;
+}
+
 window.sendAiMessage = async function() {
     const inputEl = document.getElementById('ai-chat-input');
     const msgContainer = document.getElementById('ai-chat-messages');
@@ -5964,6 +6547,18 @@ window.sendAiMessage = async function() {
     
     inputEl.value = '';
     msgContainer.scrollTop = msgContainer.scrollHeight;
+
+    if (await runPendingAiAction(text)) {
+        return;
+    }
+
+    if (isAttendanceHistoryQuestion(text)) {
+        const attendanceAnswer = buildAttendanceHistoryAnswer(text);
+        appendAiAssistantMessage(`*Result:*\n\n${attendanceAnswer}`);
+        aiChatHistory.push({ role: "user", parts: [{ text }] });
+        aiChatHistory.push({ role: "model", parts: [{ text: attendanceAnswer }] });
+        return;
+    }
     
     // Show typing indicator
     const typingRow = document.createElement('div');
@@ -5981,6 +6576,10 @@ window.sendAiMessage = async function() {
     msgContainer.appendChild(typingRow);
     msgContainer.scrollTop = msgContainer.scrollHeight;
     
+    // Refresh shared AI config before building context, so diagnostics reflect
+    // the admin-saved keys available to demo and non-demo users.
+    await getAiKeysForRequest();
+
     // Call API
     const context = buildAiContext();
     const result = await callGeminiApi(text, context, aiToolsConfig);
@@ -6009,43 +6608,37 @@ window.sendAiMessage = async function() {
     // Handle function call if present
     if (part?.functionCall) {
         const fc = part.functionCall;
-        let funcResult = '';
-        
-        switch (fc.name) {
-            case 'getWeather': funcResult = await executeGetWeather(); break;
-            case 'markAttendance': funcResult = await executeMarkAttendance(fc.args); break;
-            case 'addWorker': funcResult = await executeAddWorker(fc.args); break;
-            case 'updateWorker': funcResult = await executeUpdateWorker(fc.args); break;
-            case 'deleteWorker': funcResult = await executeDeleteWorker(fc.args); break;
-            case 'addFarm': funcResult = await executeAddFarm(fc.args); break;
-            case 'deleteFarm': funcResult = await executeDeleteFarm(fc.args); break;
-            case 'recordPayment': funcResult = await executeRecordPayment(fc.args); break;
-            case 'giveLoan': funcResult = await executeGiveLoan(fc.args); break;
-            case 'repayLoan': funcResult = await executeRepayLoan(fc.args); break;
-            case 'clearAttendance': funcResult = await executeClearAttendance(fc.args); break;
-            case 'getPendingPayouts': funcResult = await executeGetPendingPayouts(); break;
-            case 'getPaymentHistory': funcResult = await executeGetPaymentHistory(fc.args); break;
-            case 'triggerBackup': funcResult = await executeTriggerBackup(); break;
-            case 'syncGoogleSheets': funcResult = await executeSyncGoogleSheets(); break;
-            case 'setTheme': funcResult = await executeSetTheme(fc.args); break;
-            case 'setLanguage': funcResult = await executeSetLanguage(fc.args); break;
-            default: funcResult = `Error: Tool '${fc.name}' is not recognized.`;
+        const args = fc.args || {};
+
+        if (AI_MUTATING_TOOL_NAMES.has(fc.name)) {
+            pendingAiAction = {
+                name: fc.name,
+                args,
+                functionCall: fc,
+                userText: text,
+                createdAt: Date.now()
+            };
+            assistantText = `Please confirm before I make this change:\n\n${getAiActionLabel(fc.name, args)}\n\nReply "yes" to continue or "no" to cancel.`;
+
+            aiChatHistory.push({ role: "user", parts: [{ text }] });
+            aiChatHistory.push({ role: "model", parts: [{ text: assistantText }] });
+        } else {
+            const funcResult = await executeAiToolCall(fc.name, args);
+            assistantText = `*Result:*\n\n${funcResult}`;
+
+            // Append the function call round to history
+            aiChatHistory.push({ role: "user", parts: [{ text }] });
+            aiChatHistory.push({ role: "model", parts: [{ functionCall: fc }] });
+            aiChatHistory.push({
+                role: "function",
+                parts: [{
+                    functionResponse: {
+                        name: fc.name,
+                        response: { result: funcResult }
+                    }
+                }]
+            });
         }
-        
-        assistantText = `*Action completed:*\n\n${funcResult}`;
-        
-        // Append the function call round to history
-        aiChatHistory.push({ role: "user", parts: [{ text }] });
-        aiChatHistory.push({ role: "model", parts: [{ functionCall: fc }] });
-        aiChatHistory.push({
-            role: "function",
-            parts: [{
-                functionResponse: {
-                    name: fc.name,
-                    response: { result: funcResult }
-                }
-            }]
-        });
         // Note: In a robust setup, we would call Gemini again with the function response,
         // but for simplicity and saving quota, we'll just output the success message directly.
     } else if (part?.text) {
@@ -6076,7 +6669,7 @@ window.sendAiMessage = async function() {
     }
     
     // If data was changed, re-render the views
-    if (part?.functionCall) {
+    if (part?.functionCall && !pendingAiAction) {
         if (typeof renderAll === 'function') {
             // Delay rendering slightly so the user sees the chat message clearly while UI updates
             setTimeout(() => renderAll(), 100);
@@ -6088,6 +6681,7 @@ window.resetAiChat = function() {
     const msgContainer = document.getElementById('ai-chat-messages');
     if (msgContainer) msgContainer.innerHTML = '';
     aiChatHistory = [];
+    pendingAiAction = null;
     window.initAiChat();
 };
 

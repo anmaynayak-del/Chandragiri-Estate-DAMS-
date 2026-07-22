@@ -5,6 +5,9 @@ const normalizePhone = value => cleanText(value).replace(/\D/g, '');
 const generateWorkerCode = worker => cleanText(worker.workerCode) || (normalizePhone(worker.phone) ? `phone_${normalizePhone(worker.phone)}` : `code_${cleanText(worker.id)}`);
 const getWorkerIdentityKey = worker => normalizePhone(worker.phone) ? `phone:${normalizePhone(worker.phone)}` : `code:${generateWorkerCode(worker)}`;
 const maskSecretText = value => cleanText(value).replace(/AIza[0-9A-Za-z_-]{20,}/g, '[hidden API key]');
+const buildSystemProblemSummary = diagnostics => diagnostics
+  .map(item => `[${item.severity}] ${item.area}: ${maskSecretText(item.message)}`)
+  .join('\n');
 const formatGeminiFailureForUser = error => {
   const message = maskSecretText(error?.message || error || 'Unknown Gemini error');
   if (!message) return 'Unknown Gemini error.';
@@ -60,6 +63,61 @@ function applyAttendance(state, action) {
   else state.attendance[action.date][farm.id][worker.id] = value;
 }
 
+function attendanceValueToDays(value) {
+  const normalized = normalizeAttendanceValue(value);
+  if (normalized === 'ot') return 1;
+  const num = Number(normalized);
+  return Number.isFinite(num) ? num : 0;
+}
+
+function hasAttendanceWork(value) {
+  return attendanceValueToDays(value) > 0;
+}
+
+function buildAttendanceHistoryAnswer(state, query = '') {
+  const activeWorkers = state.workers.filter(worker => !worker.deletedAt);
+  const workerIds = new Set(activeWorkers.map(worker => worker.id));
+  const byDate = new Map();
+  Object.keys(state.attendance || {}).sort().forEach(date => {
+    const farms = state.attendance[date] || {};
+    Object.keys(farms).forEach(farmId => {
+      Object.keys(farms[farmId] || {}).forEach(workerId => {
+        if (!workerIds.has(workerId) || !hasAttendanceWork(farms[farmId][workerId])) return;
+        if (!byDate.has(date)) byDate.set(date, new Set());
+        byDate.get(date).add(workerId);
+      });
+    });
+  });
+  const dates = Array.from(byDate.keys()).sort();
+  if (!dates.length) return 'No attendance records are currently available.';
+  const totalWorkers = workerIds.size;
+  const lastDate = dates[dates.length - 1];
+  const allPresentDates = dates.filter(date => byDate.get(date).size === totalWorkers);
+  const normalizedQuery = cleanText(query).toLowerCase();
+  if ((normalizedQuery.includes('all') && normalizedQuery.includes('present')) || normalizedQuery.includes('everyone present')) {
+    const lastAllPresentDate = allPresentDates[allPresentDates.length - 1];
+    return lastAllPresentDate
+      ? `The last day when all visible workers were present was ${lastAllPresentDate}.`
+      : `There is no recorded date where all ${totalWorkers} visible workers were present.`;
+  }
+  return `The last date attendance was recorded was ${lastDate}.`;
+}
+
+function isAttendanceHistoryQuestion(text) {
+  const query = cleanText(text).toLowerCase();
+  if (!query.includes('attendance') && !query.includes('present')) return false;
+  return (
+    query.includes('last date') ||
+    query.includes('last day') ||
+    query.includes('last time') ||
+    query.includes('recent attendance') ||
+    query.includes('all workers') ||
+    query.includes('everyone present') ||
+    query.includes('every worker present') ||
+    query.includes('full attendance')
+  );
+}
+
 async function fetchWithKeyFallback(keys, fakeFetch) {
   const failures = [];
   for (let index = 0; index < keys.length; index++) {
@@ -68,6 +126,17 @@ async function fetchWithKeyFallback(keys, fakeFetch) {
     failures.push(`Key ${index + 1} failed`);
   }
   throw new Error(failures.join('\n'));
+}
+
+function hydrateDemoSession(user, loadAiConfig) {
+  assert.equal(user.isDemo, true, 'demo session is marked as demo');
+  loadAiConfig(user);
+  return { isHydrated: true, skipsBusinessCloudSync: true };
+}
+
+async function getAiKeysForRequest(cachedKeys, loadAiConfig) {
+  if (cachedKeys.length > 0) return cachedKeys;
+  return loadAiConfig();
 }
 
 const state = {
@@ -100,12 +169,38 @@ assert.equal(state.attendance['2026-06-03'].f3.w179, '0.5', 'afternoon half-day 
 
 applyAttendance(state, { workerId: 'w179', farmId: 'f2', date: '2026-06-03', action: 'delete' });
 assert.equal(state.attendance['2026-06-03'].f2.w179, undefined, 'delete attendance removes only selected farm record');
+applyAttendance(state, { workerId: 'w177', farmId: 'f1', date: '2026-06-04', value: 'full' });
+applyAttendance(state, { workerId: 'w179', farmId: 'f2', date: '2026-06-04', value: 'half' });
+applyAttendance(state, { workerId: 'w177', farmId: 'f1', date: '2026-06-05', value: 'full' });
+assert.match(buildAttendanceHistoryAnswer(state, 'last date attendance was given'), /2026-06-05/, 'AI attendance insight finds last attendance date across history');
+assert.match(buildAttendanceHistoryAnswer(state, 'last day all workers were present'), /2026-06-04/, 'AI attendance insight finds last all-present attendance date');
+assert.equal(isAttendanceHistoryQuestion('when was the last day when all the workers were present'), true, 'AI answers all-present attendance questions directly');
+assert.equal(isAttendanceHistoryQuestion('tell the last date the attendance was given'), true, 'AI answers last-attendance-date questions directly');
 
 assert.deepEqual(state.geminiApiKeys, ['key-one', 'key-two'], 'multiple Gemini keys are parsed and deduped');
+assert.deepEqual(parseGeminiApiKeys([' key-one ', 'key-two,key-three;key-two']), ['key-one', 'key-two', 'key-three'], 'Gemini key parsing accepts arrays, commas, and semicolons');
 assert.equal(formatGeminiFailureForUser(new Error('INVALID_ARGUMENT: API key AIzaSyExampleSecretValue1234567890 is not valid.')), 'INVALID_ARGUMENT: API key [hidden API key] is not valid.', 'Gemini errors mask saved API keys');
 
-fetchWithKeyFallback(['bad-key', 'good-key'], async key => ({ ok: key === 'good-key' })).then(result => {
-  assert.equal(result.key, 'good-key', 'fallback uses the next Gemini key when the first fails');
+const aiConfigLoadCalls = [];
+const demoHydration = hydrateDemoSession({ username: 'demo', isDemo: true }, user => aiConfigLoadCalls.push(user.username));
+assert.equal(demoHydration.skipsBusinessCloudSync, true, 'demo keeps business data sandboxed');
+assert.deepEqual(aiConfigLoadCalls, ['demo'], 'demo hydration still loads shared admin AI config');
+const systemProblemSummary = buildSystemProblemSummary([
+  { severity: 'warning', area: 'Cloud sync', message: 'Initial cloud fetch failed' },
+  { severity: 'error', area: 'AI assistant', message: 'API key AIzaSyExampleSecretValue1234567890 failed' }
+]);
+assert.match(systemProblemSummary, /Cloud sync/, 'system health summary includes app problem areas');
+assert.match(systemProblemSummary, /\[hidden API key\]/, 'system health summary masks API keys before AI context');
+assert.doesNotMatch(systemProblemSummary, /AIzaSyExampleSecretValue1234567890/, 'system health summary never exposes raw API keys');
+
+Promise.all([
+  fetchWithKeyFallback(['bad-key', 'good-key'], async key => ({ ok: key === 'good-key' })).then(result => {
+    assert.equal(result.key, 'good-key', 'fallback uses the next Gemini key when the first fails');
+  }),
+  getAiKeysForRequest([], async () => ['admin-shared-key']).then(keys => {
+    assert.deepEqual(keys, ['admin-shared-key'], 'AI request reloads shared keys when local cache is empty');
+  })
+]).then(() => {
   console.log('Regression checks passed.');
 }).catch(error => {
   console.error(error);

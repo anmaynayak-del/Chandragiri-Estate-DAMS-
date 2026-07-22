@@ -54,7 +54,7 @@
    DARK THEME 🌙 — Midnight Deep
    Charcoal, slate, muted green, and cream contrast
    ============================================================ */
-[data-theme="charcoal-green"],[data-theme="dark"] {
+[data-theme="charcoal-green"] {
     --bg-1: #111815;
     --bg-2: #18221E;
 
@@ -92,6 +92,50 @@
     --shadow-sm: 0 1px 2px rgba(5, 10, 8, 0.24);
     --shadow-md: 0 4px 12px rgba(5, 10, 8, 0.28);
     --shadow-lg: 0 10px 24px rgba(5, 10, 8, 0.32);
+}
+
+/* ============================================================
+   DARK THEME - Pure Dark
+   Neutral black/gray surfaces with crisp white contrast
+   ============================================================ */
+[data-theme="dark"] {
+    --bg-1: #050505;
+    --bg-2: #0A0A0A;
+
+    --primary: #E5E7EB;
+    --primary-hover: #FFFFFF;
+    --primary-light: rgba(255, 255, 255, 0.12);
+    --accent: #A1A1AA;
+
+    --surface: #111111;
+    --surface-solid: #0D0D0D;
+    --surface-hover: #1B1B1B;
+
+    --text-strong: #FFFFFF;
+    --text-body: #E5E7EB;
+    --text-muted: #A1A1AA;
+    --text-warning: #FBBF24;
+    --text-success: #D4D4D8;
+
+    --border: #2A2A2A;
+    --glass-border: var(--border);
+
+    --danger: #F87171;
+    --danger-hover: #FCA5A5;
+    --danger-light: rgba(248, 113, 113, 0.14);
+    --neutral: #A1A1AA;
+    --info: #93C5FD;
+    --on-primary: #050505;
+    --on-danger: #050505;
+    --overlay: rgba(0, 0, 0, 0.68);
+    --weather-detail-bg: rgba(255, 255, 255, 0.08);
+    --weather-detail-border: rgba(255, 255, 255, 0.16);
+    --weather-sun: #FACC15;
+    --weather-moon: #E5E7EB;
+
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.42);
+    --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.46);
+    --shadow-lg: 0 10px 24px rgba(0, 0, 0, 0.52);
 }
 
 /* ============================================================
