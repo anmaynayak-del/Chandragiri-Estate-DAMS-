@@ -1,0 +1,22 @@
+{
+  "name": "chandragiri-estate",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "concurrently \"npm run dev:backend\" \"npm run dev:frontend\"",
+    "dev:backend": "npm --prefix backend run dev",
+    "dev:frontend": "npm --prefix frontend run dev",
+    "build": "npm --prefix backend run build && npm --prefix frontend run build",
+    "test": "npm --prefix backend run test && npm --prefix backend run test:exports && npm --prefix backend run test:profile && npm --prefix backend run test:wages && npm --prefix backend run test:voice && npm --prefix backend run test:readiness && npm --prefix backend run test:navigation && npm --prefix backend run test:reliability && npm --prefix backend run test:notifications && npm --prefix frontend run lint",
+    "start": "npm --prefix frontend run start",
+    "deploy": "npm test && npm --prefix backend run build && npm --prefix frontend run deploy",
+    "worker:check": "npm --prefix frontend run worker:check",
+    "prisma:generate": "npm --prefix backend run prisma:generate",
+    "prisma:migrate": "npm --prefix backend run prisma:migrate",
+    "prisma:seed": "npm --prefix backend run prisma:seed",
+    "prisma:studio": "npm --prefix backend run prisma:studio"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2"
+  }
+}

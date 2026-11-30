@@ -1,0 +1,52 @@
+# Dependencies and generated output
+node_modules/
+.next/
+out/
+dist/
+build/
+coverage/
+.wrangler/
+.wrangler-inspect*/
+.dashboard-build/
+.vercel/
+*.tsbuildinfo
+next-env.d.ts
+
+# Credentials and private machine configuration (safe templates only)
+.env
+.env.*
+!.env.example
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+*.pem
+*.key
+*.p12
+*.pfx
+credentials*.json
+*service-account*.json
+*serviceAccount*.json
+.aws/
+.codex/
+.agents/
+
+# Runtime data and local exports
+*.log
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+*.sqlite-*
+*.xlsx
+*.xls
+*.csv
+backups/
+exports/
+uploads/
+IMPLEMENTATION_STATUS.md
+
+# Editor / OS files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

@@ -1,0 +1,10 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // The Cloudflare API uses a service account through Google Cloud IAM.
+    // Browser and mobile clients must use the API, where roles are enforced.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

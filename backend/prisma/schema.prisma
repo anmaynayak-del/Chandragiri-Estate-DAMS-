@@ -1,0 +1,109 @@
+datasource db {
+  provider = "sqlite"
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+model User {
+  id           String  @id @default(uuid())
+  username     String  @unique
+  password_hash String
+  role         String  @default("user") // "admin" | "user"
+  account_type String  @default("normal") // "normal" | "time_bound" | "demo"
+  expires_at   Float?  // epoch milliseconds or null
+  permissions  String? // JSON string: { manage_workers: true, ... }
+  language     String  @default("en")
+  theme        String  @default("estate-green")
+  created_at   Float
+  updated_at   Float
+}
+
+model Farm {
+  id         String  @id @default(uuid())
+  name       String
+  location   String?
+  archived_at Float?
+  created_by String?
+  created_at Float
+  updated_at Float
+
+  attendance AttendanceRecord[]
+}
+
+model Worker {
+  id              String  @id @default(uuid())
+  name            String
+  gender          String?
+  role            String  @default("Field Worker")
+  daily_wage      Float   @default(500)
+  overtime_charge Float   @default(80)
+  employment_type String  @default("daily")
+  hourly_rate     Float   @default(0)
+  wage_history    String?
+  phone           String?
+  loan_amount     Float   @default(0)
+  paid_amount     Float   @default(0)
+  is_active       Boolean @default(true)
+  archived_at     Float?
+  created_by      String?
+  created_at      Float
+  updated_at      Float
+
+  attendance AttendanceRecord[]
+  payments   Payment[]
+}
+
+model AttendanceRecord {
+  id          String  @id @default(uuid())
+  date        String  // "YYYY-MM-DD"
+  farm_id     String
+  worker_id   String
+  status      String  // "1", "0.5", "OT", "0"
+  notes       String?
+  revision    String?
+  recorded_by String?
+  created_at  Float
+  updated_at  Float
+
+  farm   Farm   @relation(fields: [farm_id], references: [id], onDelete: Cascade)
+  worker Worker @relation(fields: [worker_id], references: [id], onDelete: Cascade)
+
+  @@unique([date, farm_id, worker_id])
+  @@index([date])
+  @@index([farm_id])
+  @@index([worker_id])
+}
+
+model Payment {
+  id          String  @id @default(uuid())
+  worker_id   String
+  amount      Float
+  type        String  // "wage" | "advance_loan" | "settlement"
+  date        String  // "YYYY-MM-DD"
+  notes       String?
+  recorded_by String?
+  created_at  Float
+
+  worker Worker @relation(fields: [worker_id], references: [id], onDelete: Cascade)
+
+  @@index([worker_id])
+  @@index([date])
+}
+
+model AuditLog {
+  id                 String  @id @default(uuid())
+  user_id            String?
+  username           String
+  action_type        String
+  action_description String
+  details            String? // JSON string
+  ip_address         String?
+  user_agent         String?
+  created_at         Float
+
+  @@index([action_type])
+  @@index([username])
+  @@index([created_at])
+}

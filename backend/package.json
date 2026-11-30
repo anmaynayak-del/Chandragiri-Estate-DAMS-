@@ -1,0 +1,45 @@
+{
+  "name": "backend",
+  "version": "1.0.0",
+  "description": "Backend API for Chandragiri Estate Management",
+  "main": "dist/server.js",
+  "scripts": {
+    "dev": "tsx watch src/server.ts",
+    "build": "tsc",
+    "start": "node dist/server.js",
+    "import:sqlite": "tsx scripts/import-sqlite.ts",
+    "create:admin": "tsx scripts/create-admin.ts",
+    "test": "tsx test/smoke.ts --mock-firestore",
+    "test:live": "tsx test/live-smoke.ts",
+    "prisma:generate": "prisma generate",
+    "prisma:migrate": "prisma migrate dev --name init",
+    "prisma:seed": "tsx prisma/seed.ts",
+    "prisma:studio": "prisma studio",
+    "test:exports": "tsx test/exports.mts",
+    "test:profile": "tsx test/profile-storage.mts",
+    "test:wages": "tsx test/wage-calculations.mts",
+    "test:voice": "tsx test/voice-recording.mts",
+    "test:readiness": "tsx test/readiness.mts && tsx test/efficiency-security.mts && tsx test/ai-attendance.mts && tsx test/chat-history.mts",
+    "test:navigation": "tsx test/navigation.mts && tsx test/cache-policy.mts",
+    "test:reliability": "tsx test/reliability.mts && tsx test/client-reliability.mts",
+    "test:notifications": "tsx test/notifications.mts && tsx test/notification-ui.mts"
+  },
+  "dependencies": {
+    "@prisma/client": "^7.10.1",
+    "bcryptjs": "^3.0.3",
+    "cors": "^2.8.6",
+    "dotenv": "^16.6.1",
+    "express": "^4.22.3",
+    "jsonwebtoken": "^9.0.3"
+  },
+  "devDependencies": {
+    "@types/bcryptjs": "^2.4.6",
+    "@types/cors": "^2.8.17",
+    "@types/express": "^4.17.21",
+    "@types/jsonwebtoken": "^9.0.9",
+    "@types/node": "^22.13.8",
+    "prisma": "7.10.1",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2"
+  }
+}

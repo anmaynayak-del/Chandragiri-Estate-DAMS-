@@ -1,0 +1,7 @@
+JWT_SECRET=""
+# For local Worker development only. Never put production values in this file.
+FIRESTORE_PROJECT_ID="demo-chandragiri"
+FIRESTORE_EMULATOR_HOST="127.0.0.1:8080"
+# FIRESTORE_SERVICE_ACCOUNT='{"type":"service_account",...}'
+# GEMINI_API_KEY=""
+# GEMINI_API_KEYS='["first-key","second-key"]'
