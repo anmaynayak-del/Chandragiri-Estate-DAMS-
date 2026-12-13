@@ -55,8 +55,7 @@ export class PasswordHasher extends DurableObject {
 }
 
 function secureResponse(response: Response, isHttps: boolean) {
-  const isDocument = response.headers.get('Content-Type')?.includes('text/html') === true;
-  const headers = applyNoStoreHeaders(new Headers(response.headers), isHttps && isDocument);
+  const headers = applyNoStoreHeaders(new Headers(response.headers));
   headers.set('X-Content-Type-Options', 'nosniff');
   headers.set('X-Frame-Options', 'DENY');
   headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');

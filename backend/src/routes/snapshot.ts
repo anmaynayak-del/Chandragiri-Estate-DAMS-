@@ -1,7 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { db } from '../db/estate';
 import { requireAuth } from '../middleware/auth';
-import { canUseFarm, canReadFarm, staffWorker, hasEstateFinancialAccess, assignedFarmIds } from '../services/farmAccess';
+import { canReadFarm, staffWorker, hasEstateFinancialAccess, assignedFarmIds } from '../services/farmAccess';
 import { readAttendance } from '../services/attendanceReads';
 
 export const snapshotRouter = Router();
@@ -44,7 +44,7 @@ snapshotRouter.get('/', async (req: Request, res: Response): Promise<void> => {
           db.farm.findMany({ orderBy: { created_at: 'asc' } }),
           db.worker.findMany({ orderBy: { created_at: 'asc' } }),
         ]);
-        res.json({ farms: farms.filter((farm) => !farm.archived_at && canUseFarm(req.user!, farm.id)), workers: workers.filter((worker) => !worker.archived_at).map((worker) => staffWorker(worker, req.user!)) });
+        res.json({ farms: farms.filter((farm) => !farm.archived_at && canReadFarm(req.user!, farm.id)), workers: workers.filter((worker) => !worker.archived_at).map((worker) => staffWorker(worker, req.user!)) });
         return;
       }
       default:

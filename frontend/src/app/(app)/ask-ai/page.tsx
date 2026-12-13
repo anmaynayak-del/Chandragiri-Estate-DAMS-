@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useToast } from '../../../context/ToastContext';
 import { api } from '../../../lib/api';
+import { useAuth } from '../../../context/AuthContext';
 import { ArrowUp, CalendarDays, Download, History, LoaderCircle, Mic, SlidersHorizontal, SquarePen, Square, X } from 'lucide-react';
 import { useRecordedVoice } from '../../../lib/useRecordedVoice';
 import AiAttendanceEditor from '../../../components/AiAttendanceEditor';
@@ -31,6 +32,7 @@ interface SpeechRecognitionInstance {
 
 export default function AskAiPage() {
   const { showToast } = useToast();
+  const { isAdmin } = useAuth();
 
   const [messages, setMessages] = useState<Message[]>([]);
   const threadRef = useRef('');
@@ -60,12 +62,12 @@ export default function AskAiPage() {
   const voice = useRecordedVoice(speechLanguage, appendTranscript);
   const voiceBusy = voice.status === 'starting' || voice.status === 'transcribing';
   const voiceActive = isListening || voice.status === 'recording';
-  const [available, setAvailable] = useState<boolean | null>(null);
+  const [available, setAvailable] = useState<'ready' | 'estate-only' | 'limited' | null>(null);
   const [pendingToken, setPendingToken] = useState<string | null>(null);
   const [pendingMode, setPendingMode] = useState<'confirm' | 'edit' | null>(null);
 
   useEffect(() => {
-    void api.getAiStatus().then((status) => setAvailable(status.available), () => setAvailable(false));
+    void api.getAiStatus().then((status) => setAvailable(status.available ? 'ready' : status.lookupsAvailable ? 'estate-only' : 'limited'), () => setAvailable('limited'));
   }, []);
 
   const conversationRef = useRef<HTMLDivElement>(null);
@@ -253,7 +255,7 @@ export default function AskAiPage() {
     finally { setHistoryLoading(false); }
   };
   const exportChats = async () => {
-    if (exporting) return; setExporting(true);
+    if (!isAdmin || exporting) return; setExporting(true);
     try { const { downloadEstateReport } = await import('../../../lib/estateExport'); await downloadEstateReport({ chatsOnly: true }); }
     catch (error) { showToast(error instanceof Error ? error.message : 'Chat export failed', true); }
     finally { setExporting(false); }
@@ -263,10 +265,10 @@ export default function AskAiPage() {
     <section aria-label="Chandragiri AI chat" className="ai-workspace relative flex min-h-0 w-full flex-1 flex-col text-[var(--text-body)]">
       <nav aria-label="AI chat navigation" className="absolute inset-y-0 left-0 z-20 flex w-14 flex-col items-center gap-3 border-r border-[var(--border)] bg-[var(--surface)] py-4 sm:w-16">
         {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img src="/logo-clean.png" alt="Chandragiri Estate" width="34" height="34" className="mb-3 rounded-full bg-[var(--surface)]" />
+        <button type="button" aria-label="Open navigation menu" title="Open navigation menu" onClick={() => window.dispatchEvent(new Event('chandragiri:open-navigation'))} className="mb-3 rounded-xl p-1.5 hover:bg-[var(--surface-hover)]"><img src="/logo-clean.png" alt="Chandragiri Estate" width="34" height="34" className="rounded-full bg-[var(--surface)]" /></button>
         <button type="button" aria-label="Start new conversation" title="New chat" disabled={loading || voiceActive || voiceBusy || historyLoading || attendanceEditorOpen} onClick={handleResetChat} className="rounded-xl p-2.5 hover:bg-[var(--surface-hover)] disabled:opacity-40"><SquarePen className="h-5 w-5" /></button>
         <button type="button" aria-label="Chat history" title="Chat history" aria-expanded={historyOpen} onClick={() => { setHistoryOpen(!historyOpen); void refreshHistory(); }} className="rounded-xl p-2.5 hover:bg-[var(--surface-hover)]"><History className="h-5 w-5" /></button>
-        <button type="button" aria-label="Download my chat history" title="Download my chat history" disabled={exporting} onClick={() => void exportChats()} className="rounded-xl p-2.5 hover:bg-[var(--surface-hover)] disabled:opacity-40"><Download className="h-5 w-5" /></button>
+        {isAdmin && <button type="button" aria-label="Download my chat history" title="Download my chat history" disabled={exporting} onClick={() => void exportChats()} className="rounded-xl p-2.5 hover:bg-[var(--surface-hover)] disabled:opacity-40"><Download className="h-5 w-5" /></button>}
       </nav>
       {historyOpen && <aside aria-label="Recent conversations" className="absolute inset-y-0 left-14 z-30 flex w-[min(280px,calc(100vw-56px))] flex-col border-r border-[var(--border)] bg-[var(--surface)] p-4 sm:left-16">
         <div className="mb-5 flex items-center justify-between"><h2 className="text-sm font-semibold">Recent chats</h2><button type="button" aria-label="Close chat history" onClick={() => setHistoryOpen(false)} className="p-2"><X className="h-4 w-4" /></button></div>
@@ -274,21 +276,19 @@ export default function AskAiPage() {
         {historyError && <p role="alert" className="mb-3 text-sm text-[var(--text-warning)]">{historyError} <button type="button" onClick={() => void refreshHistory()} className="underline">Retry</button></p>}
         {historyLoading && <p role="status" className="text-sm">Loading conversation...</p>}
         <div className="min-h-0 flex-1 space-y-1 overflow-y-auto">{history.map((chat) => <button key={chat.id} type="button" disabled={loading || historyLoading || voiceActive || voiceBusy || attendanceEditorOpen} onClick={() => void loadChat(chat.id)} className={`block w-full truncate rounded-xl px-3 py-3 text-left text-sm hover:bg-[var(--surface-hover)] disabled:opacity-40 ${threadRef.current === chat.id ? 'bg-[var(--surface-hover)]' : ''}`}>{chat.title}</button>)}{!history.length && !historyError && <p className="text-sm text-[var(--text-muted)]">Your conversations will appear here.</p>}</div>
-        <button type="button" disabled={exporting} onClick={() => void exportChats()} className="mt-4 rounded-xl border border-[var(--border)] px-3 py-3 text-sm disabled:opacity-40">{exporting ? 'Preparing export...' : 'Export all my chats'}</button>
+        {isAdmin && <button type="button" disabled={exporting} onClick={() => void exportChats()} className="mt-4 rounded-xl border border-[var(--border)] px-3 py-3 text-sm disabled:opacity-40">{exporting ? 'Preparing export...' : 'Export all my chats'}</button>}
       </aside>}
       <div className="flex min-h-0 flex-1 flex-col pl-[4.25rem] pr-4 pt-5 pb-4 sm:pl-24 sm:pr-8 sm:pt-6">
       <header className="mx-auto flex w-full shrink-0 flex-wrap items-center justify-between gap-2 pr-12 pb-4 sm:pr-14 sm:pb-6">
         <div className="flex min-w-0 items-center gap-2.5">
           <span className="text-sm font-semibold text-[var(--text-strong)] sm:text-base">Chandragiri AI</span>
           <span className="hidden items-center gap-1.5 text-[11px] text-[var(--text-muted)] sm:flex">
-            <span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${available ? 'bg-[var(--primary)]' : 'bg-[var(--text-warning)]'}`} />
-            {available === null ? 'Connecting' : available ? 'Ready' : 'Limited availability'}
+            <span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${available && available !== 'limited' ? 'bg-[var(--primary)]' : 'bg-[var(--text-warning)]'}`} />
+            {available === null ? 'Connecting' : available === 'ready' ? 'Ready' : available === 'estate-only' ? 'Estate lookups ready' : 'Limited availability'}
           </span>
         </div>
         <div className="flex shrink-0 items-center gap-1"><button type="button" onClick={openAttendanceEditor} disabled={loading || voiceActive || voiceBusy || Boolean(pendingToken)} aria-label="Open attendance editor" title={pendingToken ? 'Finish or cancel the current preview first' : 'Record or edit attendance'} className="flex min-h-10 items-center gap-1.5 rounded-full px-2 text-xs font-medium text-[var(--text-muted)] hover:bg-[var(--surface-hover)] disabled:opacity-40"><CalendarDays aria-hidden="true" className="h-4 w-4" /><span>Attendance</span></button>
-        <button type="button" onClick={handleResetChat} disabled={loading || voiceActive || voiceBusy || attendanceEditorOpen || historyLoading} aria-label="New chat" title="New chat" className="flex min-h-10 shrink-0 items-center gap-2 rounded-full px-2 text-xs font-medium text-[var(--text-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-strong)] focus-visible:ring-2 focus-visible:ring-[var(--primary)] disabled:opacity-40">
-          <SquarePen aria-hidden="true" className="h-4 w-4" /><span>New chat</span>
-        </button></div>
+</div>
       </header>
 
       <div className={`mx-auto flex min-h-0 w-full max-w-4xl flex-1 flex-col ${messages.length === 0 ? 'justify-center pb-[12vh]' : ''}`}>

@@ -15,8 +15,8 @@ self.addEventListener('activate', event => {
   );
 });
 
-// Never intercept requests or store responses. Pages, assets and API responses
-// are served with no-store headers by the server.
+// Never intercept requests or store responses. The browser HTTP cache handles
+// fingerprinted static assets; pages and API responses remain no-store.
 
 self.addEventListener('message', event => {
   if (event.data?.type === 'CLEAR_APP_CACHE') {

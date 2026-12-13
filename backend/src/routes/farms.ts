@@ -69,10 +69,13 @@ farmsRouter.post('/', requireCreationPermission('add_farms'), async (req: Reques
 });
 
 // PUT /api/farms/:id
-farmsRouter.put('/:id', requireAdmin, async (req: Request, res: Response): Promise<void> => {
+farmsRouter.put('/:id', async (req: Request, res: Response): Promise<void> => {
   try {
     const { id } = req.params;
     const { name, location } = req.body;
+    if (!canReadFarm(req.user!, id) || (req.user!.role !== 'admin' && req.body.archived !== undefined)) {
+      res.status(403).json({ error: 'You can edit names and notes only for farms you can access. Archive and restore require an administrator.' }); return;
+    }
     if (name !== undefined && (typeof name !== 'string' || !name.trim())) {
       res.status(400).json({ error: 'Farm name is required' });
       return;
@@ -83,6 +86,7 @@ farmsRouter.put('/:id', requireAdmin, async (req: Request, res: Response): Promi
       res.status(404).json({ error: 'Farm not found' });
       return;
     }
+    if (existing.archived_at && req.user!.role !== 'admin') { res.status(403).json({ error: 'Archived farms can only be changed by an administrator' }); return; }
 
     const updated = await auditedMutation(async (tx) => tx.farm.update({
       where: { id },

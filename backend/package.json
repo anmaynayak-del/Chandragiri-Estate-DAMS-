@@ -19,9 +19,10 @@
     "test:profile": "tsx test/profile-storage.mts",
     "test:wages": "tsx test/wage-calculations.mts",
     "test:voice": "tsx test/voice-recording.mts",
-    "test:readiness": "tsx test/readiness.mts && tsx test/efficiency-security.mts && tsx test/ai-attendance.mts && tsx test/chat-history.mts",
+    "test:readiness": "tsx test/readiness.mts && tsx test/efficiency-security.mts && tsx test/ai-attendance.mts && tsx test/chat-history.mts && tsx test/ai-lookups.mts && npm run test:ai-accuracy",
+    "test:ai-accuracy": "tsx test/ai-accuracy.mts && tsx test/ai-accuracy-targeted.mts",
     "test:navigation": "tsx test/navigation.mts && tsx test/cache-policy.mts",
-    "test:reliability": "tsx test/reliability.mts && tsx test/client-reliability.mts",
+    "test:reliability": "tsx test/reliability.mts && tsx test/attendance-autosave.mts && tsx test/client-reliability.mts",
     "test:notifications": "tsx test/notifications.mts && tsx test/notification-ui.mts"
   },
   "dependencies": {

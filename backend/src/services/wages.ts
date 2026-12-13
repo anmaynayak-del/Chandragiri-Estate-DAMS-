@@ -36,3 +36,28 @@ export function rateDescription(rate: WageRate) {
 }
 export function indiaToday() { return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()); }
 export class WorkerInputError extends Error {}
+
+type PendingAttendance = { worker_id: string; status: string; date?: string; created_at?: number; id?: string };
+
+// Allocate paid wages to the oldest earnings, using each work date's historical
+// wage. Loans do not participate. Daily and hourly work remain separate units.
+export function workerPendingUnits(workers: (WageWorker & { id: string; paid_amount?: number | null })[], records: PendingAttendance[]) {
+  const byId = new Map(workers.map((worker) => [worker.id, worker]));
+  const paid = new Map(workers.map((worker) => [worker.id, Math.max(0, Math.round((Number(worker.paid_amount) || 0) * 100))]));
+  const totals: Record<string, { daysPending: number; hoursPending: number }> = {};
+  for (const record of [...records].sort((a, b) => (a.date || '').localeCompare(b.date || '') || (a.created_at || 0) - (b.created_at || 0) || (a.id || '').localeCompare(b.id || '') || a.worker_id.localeCompare(b.worker_id))) {
+    const worker = byId.get(record.worker_id);
+    if (!worker) continue;
+    const value = attendanceValue(worker, record);
+    const cents = Math.round((value.base + value.overtime) * 100);
+    if (cents <= 0) continue;
+    const covered = Math.min(paid.get(worker.id) || 0, cents);
+    paid.set(worker.id, (paid.get(worker.id) || 0) - covered);
+    const fraction = (cents - covered) / cents;
+    const total = totals[worker.id] ||= { daysPending: 0, hoursPending: 0 };
+    total.daysPending += value.days * fraction;
+    total.hoursPending += value.hours * fraction;
+  }
+  for (const total of Object.values(totals)) { total.daysPending = money(total.daysPending); total.hoursPending = money(total.hoursPending); }
+  return totals;
+}

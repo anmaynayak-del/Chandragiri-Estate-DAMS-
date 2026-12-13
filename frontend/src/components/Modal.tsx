@@ -10,10 +10,12 @@ interface ModalProps {
   title: string;
   children: React.ReactNode;
   maxWidth?: string;
+  fitVisualViewport?: boolean;
 }
 
-export default function Modal({ isOpen, onClose, title, children, maxWidth = 'max-w-lg' }: ModalProps) {
+export default function Modal({ isOpen, onClose, title, children, maxWidth = 'max-w-lg', fitVisualViewport = false }: ModalProps) {
   const [mounted, setMounted] = useState(false);
+  const overlayRef = useRef<HTMLDivElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
   const titleId = useId();
@@ -49,10 +51,29 @@ export default function Modal({ isOpen, onClose, title, children, maxWidth = 'ma
     };
   }, [isOpen, mounted]);
 
+  useEffect(() => {
+    const viewport = window.visualViewport;
+    const overlay = overlayRef.current;
+    if (!fitVisualViewport || !isOpen || !mounted || !viewport || !overlay) return;
+    const fit = () => {
+      overlay.style.top = `${viewport.offsetTop}px`;
+      overlay.style.height = `${viewport.height}px`;
+    };
+    fit();
+    viewport.addEventListener('resize', fit);
+    viewport.addEventListener('scroll', fit);
+    return () => {
+      viewport.removeEventListener('resize', fit);
+      viewport.removeEventListener('scroll', fit);
+      overlay.style.removeProperty('top');
+      overlay.style.removeProperty('height');
+    };
+  }, [isOpen, mounted, fitVisualViewport]);
+
   if (!isOpen || !mounted) return null;
 
   const modalMarkup = (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4">
+    <div ref={overlayRef} className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4">
       {/* Backdrop */}
       <div
         className="fixed inset-0 bg-black/50 backdrop-blur-xs transition-opacity"
@@ -66,6 +87,7 @@ export default function Modal({ isOpen, onClose, title, children, maxWidth = 'ma
         aria-labelledby={titleId}
         tabIndex={-1}
         ref={dialogRef}
+        style={fitVisualViewport ? { maxHeight: '100%' } : undefined}
         className={`relative flex max-h-[calc(100dvh-1.5rem)] w-full flex-col ${maxWidth} bg-[#FFFDF2] border border-[#D9D9B8] rounded-2xl sm:rounded-3xl shadow-2xl overflow-hidden z-10 animate-slide-up mx-auto`}
       >
         <div className="flex shrink-0 items-center justify-between gap-3 px-5 sm:px-7 py-4 sm:py-5 border-b border-[#D9D9B8]">

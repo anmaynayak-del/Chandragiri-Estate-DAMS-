@@ -6,12 +6,12 @@ export const NO_STORE_HEADERS = {
   Expires: 'Thu, 01 Jan 1970 00:00:00 GMT',
 };
 
-export function applyNoStoreHeaders(headers: Headers, clearBrowserCache = false) {
+export function applyNoStoreHeaders(headers: Headers) {
   for (const [name, value] of Object.entries(NO_STORE_HEADERS)) headers.set(name, value);
   for (const name of ['ETag', 'Last-Modified', 'Age']) headers.delete(name);
-  // Clear HTTP cache only. Clearing storage/cookies would remove sign-in,
-  // pending-payment protection and notification subscriptions.
-  if (clearBrowserCache) headers.set('Clear-Site-Data', '"cache"');
+  // Clear-Site-Data can block Chrome navigation while it scans the disk cache.
+  // no-store keeps responses fresh without forcing a browser-wide cache scan.
+  headers.delete('Clear-Site-Data');
   return headers;
 }
 

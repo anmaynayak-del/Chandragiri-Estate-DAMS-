@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { db } from '../db/estate';
 import { googleRequest } from './googleSheets';
 import type { ChatReply } from './attendanceChat';
+import type { Selection } from './aiQuestion';
 import type { ReportSheet } from './reportService';
 
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
@@ -11,7 +12,7 @@ const indiaDate = (time: number) => new Date(time + 19_800_000).toISOString().sl
 const ownerPrefix = (owner: string) => `${Buffer.from(owner).toString('base64url')}:`;
 type Turn = Awaited<ReturnType<typeof db.chatTurn.findUniqueOrThrow>>;
 export class ChatHistoryError extends Error { constructor(message: string, public status = 409) { super(message); } }
-export type ChatContext = { id: string; threadId: string; owner: string; prompt: string; previous?: string; replay?: ChatReply };
+export type ChatContext = { id: string; threadId: string; owner: string; prompt: string; previous?: string; replay?: ChatReply; selection?: Selection; lookupRevision?: number };
 
 export async function recentChats(owner: string) {
   return db.chatThread.findMany({ where: { sort_key: { startsWith: ownerPrefix(owner) } }, orderBy: { sort_key: 'desc' }, take: 10 });
@@ -38,7 +39,8 @@ export async function beginChat(body: Record<string, unknown>, owner: string, us
     if (old) {
       if (old.fingerprint !== fingerprint) throw new ChatHistoryError('This request ID was already used for another message');
       if (old.status !== 'complete') throw new ChatHistoryError('This request is still processing or was interrupted. Reload the conversation before continuing.');
-      return { id, threadId, owner, prompt, replay: JSON.parse(String(old.response)) as ChatReply };
+      const { lookupRevision, ...replay } = JSON.parse(String(old.response)) as ChatReply & { lookupRevision?: number };
+      return { id, threadId, owner, prompt, replay, lookupRevision };
     }
     const thread = await tx.chatThread.findUnique({ where: { id: threadId } });
     if (thread && thread.owner_id !== owner) throw new ChatHistoryError('Conversation not found', 404);
@@ -74,9 +76,9 @@ export async function completeChat(context: ChatContext | undefined, reply: Chat
   const { pendingToken: _token, attendancePreview: _preview, ...safe } = reply;
   const savedReply = reply.reply.length > 30_000 ? `${reply.reply.slice(0, 29_900)}\n[Response shortened to the chat message limit]` : reply.reply;
   reply.reply = savedReply; // The displayed response and its archive stay identical.
-  await tx.chatTurn.patch([turn], { status: 'complete', reply: savedReply, response: JSON.stringify({ ...safe, reply: savedReply }), archive_state: 'pending', completed_at: Date.now() });
-  const previous = JSON.parse(String(thread.recent_context || '[]')) as { user: string; assistant: string }[];
-  previous.push({ user: context.prompt.slice(0, 4000), assistant: savedReply.slice(0, 6000) });
+  await tx.chatTurn.patch([turn], { status: 'complete', reply: savedReply, response: JSON.stringify({ ...safe, reply: savedReply, lookupRevision: context.lookupRevision }), archive_state: 'pending', completed_at: Date.now() });
+  const previous = JSON.parse(String(thread.recent_context || '[]')) as { user: string; assistant: string; selection?: Selection }[];
+  previous.push({ user: context.prompt.slice(0, 4000), assistant: savedReply.slice(0, 6000), selection: context.selection });
   while (previous.length > 1 && (previous.length > 4 || JSON.stringify(previous).length > 12_000)) previous.shift();
   await tx.chatThread.patch([thread], { busy_until: 0, recent_context: JSON.stringify(previous) });
 }

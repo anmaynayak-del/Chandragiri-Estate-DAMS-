@@ -314,7 +314,7 @@ export const api = {
   },
 
   // AI Assistant
-  async getAiStatus(): Promise<{ available: boolean; attendanceAvailable: boolean }> {
+  async getAiStatus(): Promise<{ available: boolean; attendanceAvailable: boolean; lookupsAvailable?: boolean }> {
     return request('/ai/status');
   },
   async getChats(): Promise<{ conversations: { id: string; title: string; updated_at: number; turn_count: number }[] }> { return request('/ai/chats'); },

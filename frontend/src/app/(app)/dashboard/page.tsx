@@ -7,7 +7,7 @@ import { useToast } from '../../../context/ToastContext';
 import { api } from '../../../lib/api';
 import { Farm, Worker, AuditLog, AttendanceRecord } from '../../../types';
 import Modal from '../../../components/Modal';
-import { downloadWorkbook } from '../../../lib/excel';
+import { downloadWorkbook } from '../../../lib/lazyExports';
 import { useRefreshOnFocus } from '../../../lib/useRefreshOnFocus';
 import { localDateString } from '../../../lib/dates';
 import ExportDataWizard from '../../../components/ExportDataWizard';

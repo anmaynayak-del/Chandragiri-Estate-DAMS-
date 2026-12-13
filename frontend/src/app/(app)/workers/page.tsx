@@ -40,6 +40,8 @@ export default function WorkersPage() {
   const [submitting, setSubmitting] = useState(false);
   const savePending = useRef(false);
 
+  const requestedEdit = useRef(false);
+
   const fetchWorkers = useCallback(async () => {
     setLoading(true);
     setLoadError(false);
@@ -72,7 +74,7 @@ export default function WorkersPage() {
     setIsModalOpen(true);
   };
 
-  const handleOpenEditModal = (worker: Worker) => {
+  const handleOpenEditModal = useCallback((worker: Worker) => {
     setEditingWorker(worker);
     setName(worker.name);
     setGender(worker.gender || '');
@@ -85,7 +87,18 @@ export default function WorkersPage() {
     setPaidAmount(String(worker.paid_amount || 0)); setConflict(false);
     setIsActive(worker.is_active !== false);
     setIsModalOpen(true);
-  };
+  }, []);
+
+  useEffect(() => {
+    if (loading || loadError || requestedEdit.current) return;
+    requestedEdit.current = true;
+    const id = new URLSearchParams(window.location.search).get('edit');
+    if (!id) return;
+    window.history.replaceState(null, '', window.location.pathname);
+    const worker = workers.find(candidate => candidate.id === id && !candidate.archived_at);
+    if (worker) handleOpenEditModal(worker);
+    else showToast('This worker is no longer available for editing.', true);
+  }, [loading, loadError, workers, handleOpenEditModal, showToast]);
 
   const handleSaveWorker = async (e: React.FormEvent) => {
     e.preventDefault();

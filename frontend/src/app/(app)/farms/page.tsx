@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { Edit2, Archive } from 'lucide-react';
 import { useToast } from '../../../context/ToastContext';
 import { api } from '../../../lib/api';
@@ -15,6 +15,7 @@ export default function FarmsPage() {
   const [showArchived, setShowArchived] = useState(false);
 
   const [farms, setFarms] = useState<Farm[]>([]);
+  const [loadError, setLoadError] = useState(false);
   const [loading, setLoading] = useState(true);
 
   // Modal State
@@ -23,14 +24,15 @@ export default function FarmsPage() {
   const [farmName, setFarmName] = useState('');
   const [farmLocation, setFarmLocation] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const savePending = useRef(false);
 
   const fetchFarms = useCallback(async () => {
     setLoading(true);
     try {
       const res = await api.getFarms(isAdmin);
-      setFarms(res.farms || []);
+      setFarms(res.farms || []); setLoadError(false);
     } catch {
-      setFarms([]);
+      setLoadError(true);
     } finally {
       setLoading(false);
     }
@@ -56,11 +58,13 @@ export default function FarmsPage() {
 
   const handleSaveFarm = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (savePending.current) return;
     if (!farmName.trim()) {
       showToast('Farm name is required', true);
       return;
     }
 
+    savePending.current = true;
     setSubmitting(true);
     try {
       if (editingFarm) {
@@ -82,6 +86,7 @@ export default function FarmsPage() {
     } catch (err) {
       showToast((err instanceof Error && err.message) || 'Failed to save farm', true);
     } finally {
+      savePending.current = false;
       setSubmitting(false);
     }
   };
@@ -97,6 +102,7 @@ export default function FarmsPage() {
     }
   };
 
+  const canEditFarm = (farm: Farm) => isAdmin || !Array.isArray(user?.permissions?.farm_ids) || user.permissions.farm_ids.includes(farm.id);
   const visibleFarms = farms.filter((farm) => showArchived ? Boolean(farm.archived_at) : !farm.archived_at);
   const restoreFarm = async (farm: Farm) => { try { await api.updateFarm(farm.id, { archived: false }); showToast('Farm restored'); await fetchFarms(); } catch (error) { showToast(error instanceof Error ? error.message : 'Farm could not be restored', true); } };
   return (
@@ -124,13 +130,14 @@ export default function FarmsPage() {
 
       {isAdmin && <label className="flex items-center gap-2 text-sm font-semibold"><input type="checkbox" checked={showArchived} onChange={(event) => setShowArchived(event.target.checked)} />Show archived farms</label>}
       {/* Farms List / Grid */}
-      {loading ? (
+      {loadError && <p role="alert" className="text-red-800">Farms could not be refreshed. <button type="button" onClick={() => void fetchFarms()} className="underline">Retry</button></p>}
+      {loading && !farms.length ? (
         <div className="flex justify-center py-16">
           <div className="w-10 h-10 border-4 border-[#D9D9B8] border-t-[#596B2F] rounded-full animate-spin" />
         </div>
       ) : visibleFarms.length === 0 ? (
         <div className="py-16 text-center text-[#6B7057]">
-          {/* Faint ruling lines show through, perfectly matching Screenshot 4 */}
+          {showArchived ? 'No archived farms.' : 'No farms are available to your account.'}
         </div>
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
@@ -144,9 +151,9 @@ export default function FarmsPage() {
                   <h3 className="font-extrabold text-xl text-[#242817]">
                     {farm.name}
                   </h3>
-                  {isAdmin && (farm.archived_at ? <button type="button" onClick={() => void restoreFarm(farm)} className="rounded-full border border-[#596B2F] px-3 py-1.5 font-bold text-[#596B2F]">Restore</button> : <div className="flex items-center gap-1">
+                  {canEditFarm(farm) && (farm.archived_at ? <button type="button" onClick={() => void restoreFarm(farm)} className="rounded-full border border-[#596B2F] px-3 py-1.5 font-bold text-[#596B2F]">Restore</button> : <div className="flex items-center gap-1">
                     <button type="button" aria-label={`Edit ${farm.name}`} onClick={() => handleOpenEditModal(farm)} className="p-2 text-[#6B7057]"><Edit2 className="w-4 h-4" /></button>
-                    <button type="button" aria-label={`Archive ${farm.name}`} onClick={() => void handleDeleteFarm(farm.id, farm.name)} className="p-2 text-amber-700"><Archive className="w-4 h-4" /></button>
+                    {isAdmin && <button type="button" aria-label={`Archive ${farm.name}`} onClick={() => void handleDeleteFarm(farm.id, farm.name)} className="p-2 text-amber-700"><Archive className="w-4 h-4" /></button>}
                   </div>)}
                 </div>
 
@@ -162,7 +169,7 @@ export default function FarmsPage() {
       {/* Add / Edit Farm Modal */}
       <Modal
         isOpen={isModalOpen}
-        onClose={() => setIsModalOpen(false)}
+        onClose={() => { if (!savePending.current) setIsModalOpen(false); }}
         title={editingFarm ? 'Edit Farm' : 'Add New Farm'}
       >
         <form onSubmit={handleSaveFarm} className="space-y-4">

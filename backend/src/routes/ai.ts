@@ -6,6 +6,7 @@ import { auditedMutation } from '../services/auditService';
 import { geminiKeys } from '../services/aiService';
 import { continueAttendance, isAttendanceCommand, prepareAttendance, prepareAttendanceSelection, AttendanceAccessError, AttendanceVersionRequiredError } from '../services/attendanceChat';
 import { AttendanceChangedError } from '../db/estate';
+import { isPrivatePrompt } from '../services/aiQuestion';
 import { WorkerInputError } from '../services/wages';
 import { beginChat, completeChat, recentChats, readChat, ChatHistoryError, ChatContext, chatExport } from '../services/chatHistory';
 
@@ -18,6 +19,7 @@ aiRouter.get('/chats', async (req, res) => {
   catch { res.status(503).json({ error: 'Chat history could not be loaded. Please try again.' }); }
 });
 aiRouter.get('/chats/export', async (req, res) => {
+  if (req.user!.role !== 'admin') { res.status(403).json({ error: 'Chat downloads require administrator access' }); return; }
   try {
     if (req.query.allUsers === 'true' && req.user!.role !== 'admin') { res.status(403).json({ error: 'Only administrators can export all users’ chats' }); return; }
     const { isDate } = await import('../services/dates');
@@ -45,7 +47,7 @@ aiRouter.post('/transcribe', limitAttempts('voice-transcribe', 20, 5 * 60_000), 
 });
 
 aiRouter.get('/status', (_req: Request, res: Response): void => {
-  res.json({ available: geminiKeys().length > 0, attendanceAvailable: true });
+  res.json({ available: geminiKeys().length > 0, attendanceAvailable: true, lookupsAvailable: true });
 });
 
 aiRouter.post('/attendance/preview', async (req, res) => {
@@ -74,7 +76,10 @@ aiRouter.post('/', async (req: Request, res: Response): Promise<void> => {
     if (prompt && typeof prompt === 'string') {
       query = prompt.trim();
     } else if (contents && Array.isArray(contents)) {
-      query = contents.map((c: any) => c?.parts?.map((p: any) => p?.text).join(' ')).join('\n');
+      const latest = contents.slice().reverse().find((entry: { role?: string; parts?: unknown } | null) =>
+        entry && (entry.role === 'user' || entry.role === undefined) && Array.isArray(entry.parts));
+      query = latest ? latest.parts.flatMap((part: { text?: unknown } | null) =>
+        typeof part?.text === 'string' ? [part.text] : []).join(' ').trim() : '';
     }
 
     if (!query) {
@@ -91,7 +96,13 @@ aiRouter.post('/', async (req: Request, res: Response): Promise<void> => {
     }
 
     context = await beginChat(req.body, req.user!.id, req.user!.username, query);
-    if (context?.replay) { res.json(context.replay); return; }
+    if (context?.replay) {
+      if (context.lookupRevision !== undefined && context.lookupRevision !== req.user!.updated_at) {
+        res.status(409).json({ error: 'Your account has changed. Send the question again to check your current access.' });
+        return;
+      }
+      res.json(context.replay); return;
+    }
     if (pendingToken) {
       const { response } = await continueAttendance(query, pendingToken, req.user!.id, req.user!.updated_at, req.user!.username, req, (tx, reply) => completeChat(context, reply, tx));
       if (!response.changed) await completeChat(context, response);
@@ -103,13 +114,17 @@ aiRouter.post('/', async (req: Request, res: Response): Promise<void> => {
       await completeChat(context, response); res.json(response);
       return;
     }
-    if (isAttendanceCommand(query)) {
+    if (!isPrivatePrompt(query) && isAttendanceCommand(query)) {
       const response = await prepareAttendance(query, req.user!.id, req.user!.updated_at);
       await completeChat(context, response); res.json(response);
       return;
     }
 
-    const response = await askGeminiAssistant(query, req.user!, context?.previous);
+    const { selection, ...response } = await askGeminiAssistant(query, req.user!, context?.previous);
+    if (context && selection) {
+      context.selection = selection;
+      context.lookupRevision = req.user!.updated_at;
+    }
     await auditedMutation(async (tx) => { await completeChat(context, response, tx); return true; }, () => ({
       action_type: 'AI_QUERY',
       action_description: `User '${req.user!.username}' queried Chandragiri AI assistant`,

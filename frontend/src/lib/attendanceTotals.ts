@@ -1,6 +1,6 @@
 import { attendanceValue, money, type WageWorker as WageFields } from '../../../backend/src/services/wages';
 type WageWorker = WageFields & { id: string };
-type AttendanceEntry = { worker_id: string; status: string; date?: string };
+type AttendanceEntry = { worker_id: string; status: string; date?: string; created_at?: number; id?: string };
 
 export function importedRate(value: unknown, fallback: number) {
   return value === undefined || value === null || String(value).trim() === '' ? fallback : Number(value);
@@ -20,3 +20,5 @@ export function workerAttendanceTotals(workers: WageWorker[], records: Attendanc
   }
   return totals;
 }
+
+export { workerPendingUnits } from '../../../backend/src/services/wages';
