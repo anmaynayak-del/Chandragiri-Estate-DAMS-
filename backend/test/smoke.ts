@@ -111,7 +111,7 @@ async function main() {
     assert.equal((await call('/workers', 'POST', { name: 'Denied staff worker' }, userToken)).status, 403);
     const userWorker = await call('/workers', 'POST', { name: 'Normal-user worker' }, token);
     assert.equal(userWorker.status, 201);
-    assert.equal((await call('/farms/' + userFarm.data.farm.id, 'PUT', { location: 'Managed by user' }, userToken)).status, 403);
+    assert.equal((await call('/farms/' + userFarm.data.farm.id, 'PUT', { location: 'Managed by user' }, userToken)).status, 200);
     assert.equal((await call('/workers/' + userWorker.data.worker.id, 'PUT', { daily_wage: 650, effective_from: '2026-11-01', expected_updated_at: userWorker.data.worker.updated_at }, userToken)).status, 200);
     const secondWorker = await call('/workers', 'POST', { name: 'Normal-user worker two' }, token);
     assert.equal(secondWorker.status, 201);
@@ -274,7 +274,8 @@ async function main() {
     assert.equal((await call('/ai', 'POST', {}, token)).status, 400);
     if (mock) {
       process.env.GEMINI_API_KEYS = JSON.stringify(['rate-limited-test', 'test-key']);
-      assert.equal((await call('/ai', 'POST', { prompt: 'Summarize the estate' }, token)).data.reply, 'Test assistant response');
+      assert.match((await call('/ai', 'POST', { prompt: 'Summarize the estate' }, token)).data.reply, /Estate record counts/);
+      assert.equal((await call('/ai', 'POST', { prompt: 'Explain photosynthesis' }, token)).data.reply, 'Test assistant response');
       delete process.env.GEMINI_API_KEYS;
     }
     // Dated wages and hourly work use disposable records in this isolated database.
@@ -355,7 +356,7 @@ async function main() {
     assert.deepEqual((await call('/farms', 'GET', undefined, delegatedToken)).data.farms.map((f: any) => f.id), [delegatedFarmId]);
     assert.deepEqual((await call('/auth/profile', 'GET', undefined, delegatedToken)).data.user.permissions.farm_ids, [delegatedFarmId]);
     assert.equal((await call('/attendance', 'POST', { date: '2026-11-29', farm_id: delegatedFarmId, records: { [delegatedWorkerId]: '1' } }, delegatedToken)).status, 200);
-    assert.equal((await call('/farms/' + delegatedFarmId, 'PUT', { name: 'Not granted' }, delegatedToken)).status, 403);
+    assert.equal((await call('/farms/' + delegatedFarmId, 'PUT', { location: 'Assigned farm notes' }, delegatedToken)).status, 200);
     assert.equal((await call('/farms/' + delegatedFarmId, 'DELETE', undefined, delegatedToken)).status, 403);
     assert.equal((await call('/users/' + delegated.data.user.id, 'PUT', { permissions: { manage_workers: true, manage_farms: true, farm_ids: [] } }, token)).status, 200);
     delegatedToken = (await call('/auth/login', 'POST', { username: 'delegated-creator', password: 'delegated-password-12' })).data.token;

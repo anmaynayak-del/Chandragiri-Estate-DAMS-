@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "next dev --webpack",
-    "build": "next build --webpack",
+    "build": "next build --webpack && node scripts/write-cache-headers.mjs",
     "start": "node scripts/serve.mjs",
     "lint": "eslint",
     "worker:dev": "npm run build && npx wrangler@4 dev --port 3000",

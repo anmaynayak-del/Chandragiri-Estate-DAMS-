@@ -128,10 +128,13 @@ const eraseName = (text: string, name: string) => text.replace(new RegExp(escape
 const statusPattern = /\b(?:full\s*day|half\s*day|overtime|present|absent|full|half|ot)\b|(?<![\d-])0\.5(?![\d-])|(?<![\d-])[01](?![\d-])/gi;
 
 export function isAttendanceCommand(prompt: string): boolean {
-  if (/^\s*(?:how|what|why|when|where|explain)\b/i.test(prompt)) return false;
-  return (/\b(?:add|mark|record|update|set|edit|remove|delete|clear)\b/i.test(prompt) &&
-    /\b(?:attendance|half|full|overtime|absent|present)\b/i.test(prompt)) ||
-    (/\b(?:half\s*day|full\s*day|overtime|absent|present)\b/i.test(prompt) && /[,;\n]|\d{4}-\d{2}-\d{2}/.test(prompt));
+  if (/\bread[ -]only\b/i.test(prompt)) return false;
+  // Prohibitions in a lookup must never become mutation intent.
+  const command = prompt.replace(/\b(?:do\s+not|don['’]?t|never)\s+(?:add|mark|record|update|set|edit|remove|delete|clear|change|save)\b[^.!?;\n]*/gi, '').trim();
+  if (/^\s*(?:how|what|why|when|where|who|explain|show|list|display|read|check|tell|was|were|did|is|are|has)\b/i.test(command)) return false;
+  return (/\b(?:add|mark|record|update|set|edit|remove|delete|clear)\b/i.test(command) &&
+    /\b(?:attendance|half|full|overtime|absent|present)\b/i.test(command)) ||
+    (/\b(?:half\s*day|full\s*day|overtime|absent|present)\b/i.test(command) && /[,;\n]|\d{4}-\d{2}-\d{2}/.test(command));
 }
 
 export async function prepareAttendance(prompt: string, owner: string, revision: number): Promise<ChatReply> {

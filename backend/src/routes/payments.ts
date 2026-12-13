@@ -4,7 +4,7 @@ import { requireAuth } from '../middleware/auth';
 import { requireAdmin } from '../middleware/admin';
 import { auditedMutation } from '../services/auditService';
 import { isDate } from '../services/dates';
-import { requireEstateFinancialAccess } from '../services/farmAccess';
+import { hasEstateFinancialAccess, requireEstateFinancialAccess } from '../services/farmAccess';
 import { createHash } from 'node:crypto';
 import { indiaToday, money } from '../services/wages';
 
@@ -12,10 +12,10 @@ class PaymentConflictError extends Error {}
 
 export const paymentsRouter = Router();
 
-paymentsRouter.use(requireAuth, requireEstateFinancialAccess);
+paymentsRouter.use(requireAuth);
 
 // GET /api/payments
-paymentsRouter.get('/', async (req: Request, res: Response): Promise<void> => {
+paymentsRouter.get('/', requireEstateFinancialAccess, async (req: Request, res: Response): Promise<void> => {
   try {
     const { worker_id, start_date, end_date } = req.query;
 
@@ -86,7 +86,8 @@ paymentsRouter.post('/', async (req: Request, res: Response): Promise<void> => {
         }
       }
       const currentWorker = await tx.worker.findUnique({ where: { id: worker_id } });
-      if (!currentWorker) return null;
+      // Restricted staff record payments for the same workers shown in Workforce.
+      if (!currentWorker || (currentWorker.archived_at && !hasEstateFinancialAccess(req.user!))) return null;
       let updatedLoan = money(currentWorker.loan_amount);
       let updatedPaid = money(currentWorker.paid_amount);
 
@@ -104,7 +105,7 @@ paymentsRouter.post('/', async (req: Request, res: Response): Promise<void> => {
       await tx.worker.patch([currentWorker], {
         loan_amount: updatedLoan,
         paid_amount: updatedPaid,
-        updated_at: now,
+        updated_at: Math.max(now, (currentWorker.updated_at ?? 0) + 1),
       });
 
       const payment = await tx.payment.create({

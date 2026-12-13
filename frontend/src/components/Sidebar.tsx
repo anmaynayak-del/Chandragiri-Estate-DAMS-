@@ -6,7 +6,6 @@ import Link from './PageLink';
 import { usePathname } from 'next/navigation';
 import { X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { canViewPayments } from '../lib/access';
 
 const links = [
   { href: '/dashboard', label: 'Dashboard' },
@@ -20,7 +19,7 @@ const links = [
 
 export default function Sidebar({ open, onClose }: { open: boolean; onClose: () => void }) {
   const pathname = usePathname();
-  const { logout, isAdmin, user } = useAuth();
+  const { logout, isAdmin } = useAuth();
 
   useEffect(() => {
     if (!open) return;
@@ -42,7 +41,7 @@ export default function Sidebar({ open, onClose }: { open: boolean; onClose: () 
           <h2 className="text-[1.75rem] font-extrabold text-[#465624] tracking-tight leading-tight text-center">Chandragiri<br />Estate</h2>
         </div>
         <nav className="flex-1 px-4 space-y-1">
-          {[...links.filter((link) => link.href !== '/payments' || canViewPayments(user)), ...(isAdmin ? [{ href: '/admin', label: 'Admin Panel' }] : [])].map(({ href, label }) => {
+          {[...links, ...(isAdmin ? [{ href: '/admin', label: 'Admin Panel' }] : [])].map(({ href, label }) => {
             const active = pathname === href || pathname === `${href}/`;
             return <Link key={href} href={href} onClick={onClose} className={`block w-full text-left px-5 py-3.5 rounded-lg text-base sm:text-[1.05rem] transition-colors select-none ${active ? 'bg-[#596B2F] text-white font-bold shadow-xs' : 'text-[#6B7057] font-semibold hover:bg-[#EFEFD8] hover:text-[#242817]'}`}>{label}</Link>;
           })}

@@ -5,7 +5,7 @@ import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { api } from '../lib/api';
 import { localDateString } from '../lib/dates';
-import { downloadEstateReport } from '../lib/estateExport';
+import { downloadEstateReport } from '../lib/lazyExports';
 import { Farm } from '../types';
 
 type Mode = 'date' | 'farm' | 'all';
@@ -124,7 +124,7 @@ export default function ExportDataWizard() {
       </dl>
       {isAdmin && <label className="flex items-center gap-3 text-sm"><input type="checkbox" disabled={busy} checked={audit} onChange={(event) => setAudit(event.target.checked)} />Include audit logs</label>}
       {isAdmin && <label className="flex items-center gap-3 text-sm"><input type="checkbox" disabled={busy} checked={allChats} onChange={(event) => setAllChats(event.target.checked)} />Include all users’ chat history</label>}
-      <p className="text-xs text-[var(--text-muted)]">{isAdmin && allChats ? 'Includes every user’s chats for these dates, including archived chats.' : 'Includes your own chats for these dates, including archived chats.'}</p>
+      <p className="text-xs text-[var(--text-muted)]">{!isAdmin ? 'Chat history is available only in administrator exports.' : allChats ? "Includes every user's chats for these dates, including archived chats." : 'Includes your own chats for these dates, including archived chats.'}</p>
       {isAdmin && mode === 'all' && <p className="text-xs text-[var(--text-muted)]">Includes complete worker and farm lists, balances, attendance and payment records, and worker change history, including archived workers and farms.</p>}
     </div>}
 

@@ -2,6 +2,7 @@ import { Router, Request, Response } from 'express';
 import { db } from '../db/estate';
 import { requireAuth } from '../middleware/auth';
 import { requireAdmin } from '../middleware/admin';
+import { isDate } from '../services/dates';
 
 export const logsRouter = Router();
 
@@ -11,6 +12,10 @@ logsRouter.use(requireAuth, requireAdmin);
 logsRouter.get('/', async (req: Request, res: Response): Promise<void> => {
   try {
     const { username, action_type, start_date, end_date, limit, offset } = req.query;
+    if ((start_date !== undefined && !isDate(start_date)) || (end_date !== undefined && !isDate(end_date)) ||
+        (typeof start_date === 'string' && typeof end_date === 'string' && start_date > end_date)) {
+      res.status(400).json({ error: 'Choose a valid audit date range' }); return;
+    }
 
     const where: any = {};
 
@@ -25,12 +30,10 @@ logsRouter.get('/', async (req: Request, res: Response): Promise<void> => {
     if (start_date || end_date) {
       where.created_at = {};
       if (start_date) {
-        const startMs = new Date(String(start_date)).getTime();
-        if (!isNaN(startMs)) where.created_at.gte = startMs;
+        where.created_at.gte = Date.parse(`${start_date}T00:00:00+05:30`);
       }
       if (end_date) {
-        const endMs = new Date(String(end_date)).getTime() + 86400000;
-        if (!isNaN(endMs)) where.created_at.lte = endMs;
+        where.created_at.lt = Date.parse(`${end_date}T00:00:00+05:30`) + 86400000;
       }
     }
 
@@ -39,7 +42,7 @@ logsRouter.get('/', async (req: Request, res: Response): Promise<void> => {
 
     const matchingLogs = await db.auditLog.findMany({ where, orderBy: { created_at: 'desc' }, take: Object.keys(where).length ? undefined : skip + take });
     const allLogs = matchingLogs;
-    const total = matchingLogs.length;
+    const total = Object.keys(where).length ? matchingLogs.length : await db.auditLog.countAll();
     const logs = matchingLogs.slice(skip, skip + take);
 
     const formattedLogs = logs.map((l) => {

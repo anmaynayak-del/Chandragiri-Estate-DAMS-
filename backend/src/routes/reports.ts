@@ -23,8 +23,9 @@ reportsRouter.get('/', async (req, res) => {
     }
     const start = typeof req.query.start === 'string' ? req.query.start : undefined, end = typeof req.query.end === 'string' ? req.query.end : undefined;
     const report = await estateReport({ start, end, farms, audit, excludePayments: allowed !== undefined });
-    // Chat dates are independent of attendance dates. Unbounded exports include all chats.
-    report.sheets.push(await chatExport(req.query.allChats === 'true' ? undefined : req.user!.id, start, end));
+    // Staff estate reports do not depend on chat archives or Google Sheets.
+    // Administrator chat dates remain independent of attendance dates.
+    if (req.user!.role === 'admin') report.sheets.push(await chatExport(req.query.allChats === 'true' ? undefined : req.user!.id, start, end));
     if (masters) report.sheets.push(...await masterExport());
     res.json(report);
   } catch (error) { res.status(400).json({ error: (error as Error).message }); }

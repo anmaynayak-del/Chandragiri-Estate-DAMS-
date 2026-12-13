@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import http from 'node:http';
 import { Duplex } from 'node:stream';
 import bcrypt from 'bcryptjs';
@@ -142,8 +143,11 @@ try {
   assert.equal(scopedReport.status, 200, JSON.stringify(scopedReport.data));
   assert.equal(JSON.stringify(scopedReport.data).includes('Private Farm'), false);
   assert.equal(scopedReport.data.sheets.some((s: any) => s.name === 'Payments'), false);
-  assert.equal((await call('/ai', 'POST', { prompt: 'Summarize my assigned estate' }, staff)).status, 200);
-  assert.equal(aiPrompt.includes('Private Farm'), false); assert.equal(aiPrompt.includes('loan_balance'), false); assert.equal(aiPrompt.includes('pending_wages'), false);
+  const scopedSummary = await call('/ai', 'POST', { prompt: 'Summarize my assigned estate' }, staff);
+  assert.equal(scopedSummary.status, 200, JSON.stringify(scopedSummary.data));
+  assert.match(scopedSummary.data.reply, /Permitted farms/);
+  assert.doesNotMatch(scopedSummary.data.reply, /Private Farm|loan balance|pending wages/i);
+  assert.equal(aiPrompt, '', 'Scoped estate data should stay outside the model prompt');
   const latest = () => call('/attendance?date=2026-11-24&farm_id=farm-a', 'GET', undefined, staff);
   const readA = (await latest()).data.versions, readB = { ...readA };
   const save = (records: object, expected: object) => call('/attendance', 'POST', { date: '2026-11-24', farm_id: 'farm-a', records, expected }, staff);
@@ -193,5 +197,30 @@ try {
   assert.equal((await call('/snapshot?view=attendance', 'GET', undefined, staff)).data.farms.length, 1);
   const freshRecord = (await db.attendanceRecord.findMany({ where: { worker_id: 'daily', farm_id: 'farm-a' } }))[0];
   assert.equal(typeof attendanceVersion(freshRecord), 'string');
+
+  const paymentDraft = { worker_id: 'daily', amount: 25.5, type: 'wage', date: '2026-11-25', request_id: randomUUID() };
+  const beforePayment = (await db.worker.findUnique({ where: { id: 'daily' } }))!;
+  const pay = (body: object = paymentDraft, token = staff) => call('/payments', 'POST', body, token);
+  assert.equal((await call('/payments', 'POST', paymentDraft)).status, 401);
+  assert.equal((await pay({ ...paymentDraft, worker_id: 'editable' })).status, 404, 'Archived workers are excluded from staff payments');
+  const recorded = await pay();
+  assert.equal(recorded.status, 201, JSON.stringify(recorded.data));
+  assert.equal(recorded.data.payment.recorded_by, 'review-staff');
+  const replay = await pay();
+  assert.equal(replay.status, 200);
+  assert.equal(replay.data.payment.id, recorded.data.payment.id);
+  assert.equal((await pay({ ...paymentDraft, type: 'advance_loan', amount: 10, request_id: randomUUID() })).status, 201);
+  assert.equal((await pay({ ...paymentDraft, type: 'settlement', amount: 6, request_id: randomUUID() })).status, 201);
+  const paidWorker = (await call('/workers', 'GET', undefined, staff)).data.workers.find((w: any) => w.id === 'daily');
+  assert.equal(paidWorker.paid_amount, beforePayment.paid_amount + 25.5);
+  assert.equal(paidWorker.loan_amount, beforePayment.loan_amount + 4);
+  assert.equal((await call('/workers/daily', 'PUT', { paid_amount: 0, expected_updated_at: beforePayment.updated_at }, staff)).status, 409);
+  const paymentAudits = await db.auditLog.findMany({ where: { action_type: 'PAYMENT_RECORD' } });
+  assert.equal(paymentAudits.filter((log) => log.user_id === 'staff').length, 3);
+  assert.equal((await call('/payments?worker_id=daily', 'GET', undefined, staff)).status, 403);
+  assert.equal((await call('/payments?worker_id=daily', 'GET', undefined, admin)).data.payments.length, 4);
+  assert.equal((await call('/payments/all', 'DELETE', undefined, staff)).status, 403);
+  assert.equal((await call('/payments?start_date=2026-11-25&end_date=2026-11-25', 'DELETE', undefined, staff)).status, 403);
   console.log('PASS: regular-user worker details/wages/work type/balance edits, version conflicts and preserved history; administrator-only Google Sheets backup/archive; scoped reads/AI/exports; stale/delete/recreate/disjoint attendance saves; archive/restore preserving attendance, payments and balances; separate day/hour export totals.');
+  console.log('PASS: assigned-farm staff wage payment, advance and repayment; updated balances, retry deduplication, audit entries and restricted payment history/deletion.');
 } finally { server.close(); globalThis.fetch = originalFetch; restore(); }

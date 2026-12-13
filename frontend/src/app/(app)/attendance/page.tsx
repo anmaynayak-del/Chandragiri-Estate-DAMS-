@@ -1,14 +1,15 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useToast } from '../../../context/ToastContext';
 import { useAuth } from '../../../context/AuthContext';
 import { api } from '../../../lib/api';
 import { Farm, Worker } from '../../../types';
 import Modal from '../../../components/Modal';
-import { downloadEstateReport } from '../../../lib/estateExport';
+import { downloadEstateReport } from '../../../lib/lazyExports';
 import { localDateString } from '../../../lib/dates';
-import { rateAt, hoursFromStatus } from '../../../lib/wages';
+import { rateAt, hoursFromStatus, validHoursStatus } from '../../../lib/wages';
+import { AttendanceAutosave } from '../../../lib/attendanceAutosave';
 
 export default function AttendancePage() {
   const { showToast } = useToast();
@@ -20,13 +21,16 @@ export default function AttendancePage() {
   const [selectedFarmId, setSelectedFarmId] = useState<string>('');
   const [workers, setWorkers] = useState<Worker[]>([]);
   const [attendanceMap, setAttendanceMap] = useState<Record<string, string>>({});
-  const [savedAttendanceMap, setSavedAttendanceMap] = useState<Record<string, string>>({});
-  const [versions, setVersions] = useState<Record<string, string | null>>({});
+  const autosave = useRef<AttendanceAutosave | null>(null);
+  const [saveError, setSaveError] = useState('');
   const [conflict, setConflict] = useState(false);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [clearing, setClearing] = useState(false);
   const [dirty, setDirty] = useState(false);
+  const [setupLoading, setSetupLoading] = useState(true);
+  const [setupError, setSetupError] = useState(false);
+  const [setupRetry, setSetupRetry] = useState(0);
 
   useEffect(() => {
     if (!dirty) return;
@@ -41,82 +45,57 @@ export default function AttendancePage() {
   const [isClearModalOpen, setIsClearModalOpen] = useState(false);
 
   useEffect(() => {
+    let cancelled = false;
     async function loadFarmsAndWorkers() {
+      setSetupLoading(true); setSetupError(false);
       try {
         const setup = await api.getAttendanceSetup();
+        if (cancelled) return;
         setFarms(setup.farms);
         setWorkers(setup.workers);
       } catch {
+        if (cancelled) return;
         setFarms([]);
         setWorkers([]);
+        setSetupError(true);
         showToast('Farms and workers could not be loaded. Check your connection and try again.', true);
-      }
+      } finally { if (!cancelled) setSetupLoading(false); }
     }
-    loadFarmsAndWorkers();
-  }, [showToast]);
+    void loadFarmsAndWorkers();
+    return () => { cancelled = true; };
+  }, [showToast, setupRetry]);
 
   const [loadError, setLoadError] = useState(false);
   const [retry, setRetry] = useState(0);
   useEffect(() => {
     if (!selectedFarmId || !date) return;
     let cancelled = false;
-    setLoading(true); setLoadError(false); setDirty(false); setAttendanceMap({}); setSavedAttendanceMap({}); setVersions({}); setConflict(false);
+    autosave.current?.stop();
+    autosave.current = null;
+    setLoading(true); setLoadError(false); setDirty(false); setAttendanceMap({}); setConflict(false); setSaveError(''); setSaving(false);
     void api.getAttendance({ date, farm_id: selectedFarmId }).then((result) => {
-      if (!cancelled) { const saved = result.attendance?.[date]?.[selectedFarmId] || {}; setAttendanceMap(saved); setSavedAttendanceMap(saved); setVersions(result.versions || {}); }
+      if (cancelled) return;
+      const saved = result.attendance?.[date]?.[selectedFarmId] || {};
+      setAttendanceMap(saved);
+      autosave.current = new AttendanceAutosave(saved, result.versions || {},
+        (records, expected) => api.recordAttendance({ date, farm_id: selectedFarmId, records, expected }),
+        (state) => { if (!cancelled) { setAttendanceMap(state.records); setDirty(state.dirty); setSaving(state.saving); setSaveError(state.error); setConflict(state.conflict); } });
     }).catch(() => { if (!cancelled) setLoadError(true); }).finally(() => { if (!cancelled) setLoading(false); });
-    return () => { cancelled = true; };
+    return () => { cancelled = true; autosave.current?.stop(); autosave.current = null; };
   }, [date, selectedFarmId, retry]);
 
   const activeWorkers = workers.filter((w) => w.is_active !== false && !w.archived_at);
-
   const setStatus = (workerId: string, status: string) => {
-    setDirty(true);
-    setAttendanceMap((prev) => ({
-      ...prev,
-      [workerId]: status,
-    }));
-  };
-
-  const handleMarkAll = (status: string) => {
-    setDirty(true);
-    const next: Record<string, string> = { ...attendanceMap };
-    for (const w of activeWorkers) {
-      if (rateAt(w, date).employment_type === 'hourly') { if (status === '0') next[w.id] = 'H:0'; } else next[w.id] = status;
-    }
-    setAttendanceMap(next);
-  };
-
-  const handleSaveAttendance = async () => {
-    if (!selectedFarmId) {
-      showToast('Please select a farm first', true);
+    if (status.startsWith('H:') && !validHoursStatus(status)) {
+      showToast('Enter hours from 0 to 24 with at most two decimal places.', true);
       return;
     }
-
-    setSaving(true);
-    try {
-      const records = Object.fromEntries(Object.entries(attendanceMap).filter(([id, status]) => status !== savedAttendanceMap[id] && activeWorkers.some((worker) => worker.id === id)));
-      if (!Object.keys(records).length) { setDirty(false); showToast('No attendance changes to save'); return; }
-      const result = await api.recordAttendance({
-        date,
-        farm_id: selectedFarmId,
-        records,
-        expected: Object.fromEntries(Object.keys(records).map((id) => [id, versions[id] ?? null])),
-      });
-      setVersions((previous) => ({ ...previous, ...result.versions }));
-      setSavedAttendanceMap({ ...attendanceMap });
-      setDirty(false);
-      showToast('Attendance records saved successfully');
-    } catch (err) {
-      if (err instanceof Error && 'status' in err && (err.status === 409 || err.status === 428)) setConflict(true);
-      showToast((err instanceof Error && err.message) || 'Failed to save attendance', true);
-    } finally {
-      setSaving(false);
-    }
+    if (canRecord && !loading && !clearing) autosave.current?.set(workerId, status, status.startsWith('H:') ? 400 : 0);
   };
 
   const handleExportExcel = async () => {
     if (!selectedFarmId || !date) throw new Error('Select a farm and date first');
-    if (dirty) throw new Error('Save your attendance changes before exporting or deleting records');
+    if (dirty || saving) throw new Error('Wait for attendance to finish saving before exporting or deleting records');
     await downloadEstateReport({ start: date, end: date, farms: [selectedFarmId] });
   };
 
@@ -131,8 +110,9 @@ export default function AttendancePage() {
         await api.deleteAttendance({ date });
       }
       setAttendanceMap({});
-      setSavedAttendanceMap({});
-      setVersions({});
+      autosave.current?.stop();
+      autosave.current = null;
+      setRetry((value) => value + 1);
       setConflict(false);
       setDirty(false);
       setIsClearModalOpen(false);
@@ -173,6 +153,9 @@ export default function AttendancePage() {
       </div>
 
       {!canRecord && <p className="rounded-xl border border-[var(--border)] p-4">Your account has read-only attendance access.</p>}
+      {setupError && <p role="alert" className="rounded-xl border border-red-300 p-4 text-red-800">Farms and workers could not be loaded. <button type="button" onClick={() => setSetupRetry((value) => value + 1)} className="font-bold underline">Retry loading farms and workers</button></p>}
+      {!setupLoading && !setupError && farms.length === 0 && <p role="status" className="rounded-xl border border-[var(--border)] p-4">No farms are available to your account. Ask your administrator to check your farm assignments.</p>}
+      {saveError && !conflict && <div role="alert" className="rounded-xl border border-red-300 p-4 text-red-800"><p>{saveError} Your changes remain visible and are not yet confirmed as saved.</p><button type="button" onClick={() => autosave.current?.retry()} className="mt-2 font-bold underline">Retry saving</button><button type="button" onClick={() => { if (window.confirm('Reload saved attendance and discard unsaved choices?')) setRetry((value) => value + 1); }} className="ml-4 font-bold underline">Reload saved attendance</button></div>}
       {conflict && <div role="alert" className="rounded-xl border border-amber-400 bg-amber-50 p-4 text-amber-900 space-y-2"><p>Someone changed this attendance after you opened it. Your unsaved choices are still visible. Reload the latest records before making your changes again.</p><button type="button" onClick={() => { if (window.confirm('Reload the latest attendance and discard your unsaved choices?')) setRetry((value) => value + 1); }} className="rounded-full border border-amber-600 px-4 py-2 font-bold">Reload latest attendance</button></div>}
       {/* 2. Date & Farm Select Controls Card (Matching Screenshot fa8a4e8a.png) */}
       <div className="bg-[#FFFDF2] border border-[#D9D9B8] rounded-2xl p-5 shadow-xs grid grid-cols-1 md:grid-cols-2 gap-5">
@@ -197,12 +180,12 @@ export default function AttendancePage() {
           </label>
           <select
             value={selectedFarmId}
-            disabled={saving || clearing}
+            disabled={saving || clearing || setupLoading || setupError}
             onChange={(e) => { if (!dirty || window.confirm('Discard unsaved attendance changes?')) setSelectedFarmId(e.target.value); }}
             className="w-full px-4 py-3 bg-[#FFFDF2] border border-[#D9D9B8] rounded-xl text-sm font-semibold text-[#242817] outline-none focus:border-[#596B2F]"
           >
             <option value="" disabled>
-              Select a farm...
+              {setupLoading ? 'Loading farms...' : 'Select a farm...'}
             </option>
             {farms.map((f) => (
               <option key={f.id} value={f.id}>
@@ -232,58 +215,31 @@ export default function AttendancePage() {
         </div>
       ) : (
         <div className="space-y-5">
-          {/* Quick Select Bar */}
-          <div className="flex items-center justify-between gap-3 flex-wrap">
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-bold text-[#6B7057] uppercase tracking-wider">Quick:</span>
-              <button
-                disabled={saving || clearing || conflict || !canRecord} onClick={() => handleMarkAll('1')}
-                className="px-3.5 py-1.5 rounded-full bg-[#596B2F]/10 hover:bg-[#596B2F]/20 text-[#596B2F] text-xs font-bold transition-colors cursor-pointer"
-              >
-                All Full Day (1)
-              </button>
-              <button
-                disabled={saving || clearing || conflict || !canRecord} onClick={() => handleMarkAll('0')}
-                className="px-3.5 py-1.5 rounded-full bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold transition-colors cursor-pointer"
-              >
-                Clear All (0)
-              </button>
-            </div>
-
-            <button
-              onClick={handleSaveAttendance}
-              disabled={saving || clearing || conflict || !canRecord}
-              className="px-6 py-2.5 rounded-full bg-[#596B2F] hover:bg-[#465624] text-white font-bold text-sm shadow-xs transition-all cursor-pointer disabled:opacity-60"
-            >
-              {saving ? 'Saving...' : dirty ? 'Save Attendance • Unsaved changes' : 'Save Attendance'}
-            </button>
-          </div>
+          <p role="status" aria-live="polite" className="min-h-6 text-sm font-semibold text-[#6B7057]">
+            {saveError ? 'Changes not saved' : saving || dirty ? 'Saving attendance...' : 'Attendance saves automatically'}
+          </p>
 
           {/* Workers Table Card */}
           <div className="bg-[#FFFDF2] border border-[#D9D9B8] rounded-2xl overflow-hidden shadow-xs min-w-0">
             <div className="overflow-x-auto overscroll-x-contain">
-              <table className="w-full min-w-[560px] text-left text-sm">
+              <table className="w-full min-w-[300px] text-left text-sm">
                 <thead className="bg-[#EFEFD8] border-b border-[#D9D9B8] text-[#555] uppercase text-xs font-bold tracking-wider">
                   <tr>
                     <th className="py-3.5 px-5">Worker Name</th>
-                    <th className="py-3.5 px-5">Role</th>
-                    <th className="py-3.5 px-5">Rate</th>
                     <th className="py-3.5 px-5 text-center">Attendance / Hours</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#D9D9B8]">
                   {activeWorkers.map((worker) => {
-                    const status = attendanceMap[worker.id] || '0';
+                    const status = attendanceMap[worker.id] ?? '';
                     const rate = rateAt(worker, date);
                     const hourly = rate.employment_type === 'hourly';
                     return (
                       <tr key={worker.id} className="hover:bg-[#F9F7E8] transition-colors">
                         <td className="py-4 px-5 font-bold text-[#242817]">{worker.name}</td>
-                        <td className="py-4 px-5 text-[#6B7057]">{rate.role}</td>
-                        <td className="py-4 px-5 font-semibold text-[#242817]">₹{hourly ? `${rate.hourly_rate}/hour` : `${rate.daily_wage}/day`}</td>
                         <td className="py-4 px-5">
-                          <>{hourly ? <label className="flex items-center gap-2"><input type="number" min="0" max="24" step="0.01" disabled={saving || clearing || conflict || !canRecord} aria-label={`Hours for ${worker.name}`} value={status.startsWith('H:') ? status.slice(2) : hoursFromStatus(status)} onChange={(e) => setStatus(worker.id, `H:${e.target.value || 0}`)} className="w-28 rounded-xl border border-[#D9D9B8] bg-[#FFFDF2] px-3 py-2" /><span>hours</span></label> : <select disabled={saving || clearing || conflict || !canRecord} aria-label={`Attendance for ${worker.name}`} value={status} onChange={(e) => setStatus(worker.id, e.target.value)} className="w-full min-w-36 rounded-xl border border-[#D9D9B8] bg-[#FFFDF2] px-3 py-2 text-sm font-semibold text-[#242817]">
-                            <option value="0">Absent (0)</option><option value="1">Full Day (1)</option><option value="0.5">Half Day (0.5)</option><option value="OT">Overtime (OT)</option>
+                          <>{hourly ? <label className="flex items-center gap-2"><input type="number" min="0" max="24" step="0.01" disabled={clearing || conflict || !canRecord} aria-label={`Hours for ${worker.name}`} value={status.startsWith('H:') ? status.slice(2) : status ? hoursFromStatus(status) : ''} onChange={(e) => setStatus(worker.id, `H:${e.target.value || 0}`)} className="w-28 rounded-xl border border-[#D9D9B8] bg-[#FFFDF2] px-3 py-2" /><span>hours</span></label> : <select disabled={clearing || conflict || !canRecord} aria-label={`Attendance for ${worker.name}`} value={status} onChange={(e) => setStatus(worker.id, e.target.value)} className="w-full min-w-36 rounded-xl border border-[#D9D9B8] bg-[#FFFDF2] px-3 py-2 text-sm font-semibold text-[#242817]">
+                            <option value="" disabled>Not recorded</option><option value="0">Absent (0)</option><option value="1">Full Day (1)</option><option value="0.5">Half Day (0.5)</option><option value="OT">Overtime (OT)</option>
                           </select>}</>
                         </td>
                       </tr>

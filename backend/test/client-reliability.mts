@@ -6,6 +6,8 @@ import { randomUUID } from 'node:crypto';
 import { request, REQUEST_TIMEOUT_MS } from '../../frontend/src/lib/api.ts';
 import * as wages from '../../frontend/src/lib/wages.ts';
 import * as access from '../../frontend/src/lib/access.ts';
+import { AttendanceAutosave } from '../../frontend/src/lib/attendanceAutosave.ts';
+import { workerPendingUnits, workerAttendanceTotals } from '../../frontend/src/lib/attendanceTotals.ts';
 
 const require = createRequire(new URL('../../frontend/package.json', import.meta.url));
 const ts = require('typescript');
@@ -70,13 +72,18 @@ function pageHarness(file: string, api: object, extras: Record<string, any> = {}
         effects.push(() => { hooks[i].cleanup?.(); hooks[i].cleanup = effect(); });
       }
     },
-    useCallback(callback: any) { index++; return callback; },
+    useCallback(callback: any, dependencies: any[]) {
+      const i = index++, previous = hooks[i];
+      if (!previous || dependencies.some((value, j) => value !== previous.dependencies[j])) hooks[i] = { dependencies, callback };
+      return hooks[i].callback;
+    },
     useMemo(callback: Function) { index++; return callback(); },
   };
   const showToast = (message: string) => toasts.push(message);
   const module = { exports: {} as any };
   const deps: Record<string, any> = {
     '../../../lib/api': { api },
+    '../../../context/I18nContext': { useI18n: () => ({ t: (key: string) => key }) },
     '../../../context/ToastContext': { useToast: () => ({ showToast }) },
     '../../../context/AuthContext': { useAuth: () => ({ isAdmin: true, user: { id: 'admin', role: 'admin' } }) },
     '../../../components/Modal': { __esModule: true, default: Modal },
@@ -88,15 +95,19 @@ function pageHarness(file: string, api: object, extras: Record<string, any> = {}
     '../../../lib/wages': wages,
     '../../../lib/access': access,
     '../../../lib/useRefreshOnFocus': { useRefreshOnFocus() {} },
-    '../../../lib/attendanceTotals': { workerAttendanceTotals: () => ({}) },
+    '../../../lib/attendanceTotals': { workerAttendanceTotals: () => ({}), workerPendingUnits },
+    '../../../lib/attendanceAutosave': { AttendanceAutosave },
+    '../../../lib/lazyExports': { downloadEstateReport: async () => {}, downloadWorkbook: async () => {} },
     '../../../lib/paymentAttempts': attempts(new Map()),
     ...extras,
   };
   vm.runInNewContext(compile(file), {
-    module, exports: module.exports, crypto: { randomUUID },
-    require: (name: string) => name === 'react' ? react : deps[name] || {},
+    module, exports: module.exports, crypto: { randomUUID }, URLSearchParams,
+    require: (name: string) => name === 'react' ? { ...react, useLayoutEffect: react.useEffect } : deps[name] || {},
     window: {
       confirm: () => true,
+      location: { search: '' },
+      matchMedia: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }),
       addEventListener: (name: string, fn: Function) => listeners.set(name, fn),
       removeEventListener: (name: string, fn: Function) => { if (listeners.get(name) === fn) listeners.delete(name); },
     },
@@ -112,7 +123,7 @@ function pageHarness(file: string, api: object, extras: Record<string, any> = {}
   const button = (name: string) => find(n => n.type === 'button' && text(n) === name);
   async function settle() { for (let i = 0; i < 4; i++) { await Promise.resolve(); render(); } }
   render();
-  return { render, settle, find, button, toasts, listeners, Modal };
+  return { render, settle, find, button, toasts, listeners, Modal, text };
 }
 
 const worker = { id: 'worker', name: 'Test Worker', daily_wage: 500, overtime_charge: 80, loan_amount: 0, paid_amount: 0, is_active: true };
@@ -140,7 +151,7 @@ attendance.render();
 let prevented = false;
 attendance.listeners.get('beforeunload')!({ preventDefault: () => { prevented = true; }, returnValue: undefined });
 assert(prevented, 'Navigating away with unsaved attendance must warn');
-await attendance.button('Save Attendance • Unsaved changes').props.onClick(); await attendance.settle();
+await attendance.settle();
 assert.equal(attendanceRequests.length, 1, 'Re-entering the previous attendance after deletion must save it again');
 assert.equal(attendanceRequests[0].expected.worker, null);
 assert.equal(saved.worker, '1');
@@ -164,6 +175,105 @@ assert.equal(payments.find(n => n.type === 'select').props.disabled, true);
 payments.find(n => n.type === payments.Modal).props.onClose(); payments.render();
 assert(payments.find(n => n.type === payments.Modal), 'The payment modal must stay open while saving');
 finishPayment(); await submitting; await payments.settle();
+
+let staffPaid = 0;
+const staffPayments = pageHarness('../../frontend/src/app/(app)/payments/page.tsx', {
+  getWorkers: async () => ({ workers: [{ ...worker, paid_amount: staffPaid }] }),
+  getPaymentsSnapshot: async () => assert.fail('Restricted staff must use the worker list'),
+  recordPayment: async (body: any) => {
+    assert.equal(body.worker_id, worker.id);
+    assert.equal(body.type, 'wage');
+    staffPaid += body.amount;
+  },
+}, {
+  '../../../context/AuthContext': { useAuth: () => ({ user: { id: 'staff', role: 'user', permissions: { farm_ids: ['farm'] } } }) },
+});
+await staffPayments.settle();
+assert.doesNotMatch(staffPayments.text(staffPayments.render()), /Export Payments|DAYS PENDING|EARNED/);
+staffPayments.button('Pay').props.onClick(); staffPayments.render();
+staffPayments.find(n => n.type === 'input' && n.props.type === 'number').props.onChange({ target: { value: '75.5' } }); staffPayments.render();
+await staffPayments.find(n => n.type === 'form').props.onSubmit({ preventDefault() {} });
+await staffPayments.settle();
+assert.equal(staffPaid, 75.5);
+assert.match(staffPayments.text(staffPayments.render()), /₹75\.5/);
+
+let setupAttempts = 0;
+const recoveringAttendance = pageHarness('../../frontend/src/app/(app)/attendance/page.tsx', {
+  getAttendanceSetup: async () => {
+    if (++setupAttempts === 1) throw new Error('Temporary connection failure');
+    return { farms: [{ id: 'farm', name: 'Test Farm' }], workers: [worker] };
+  },
+});
+await recoveringAttendance.settle();
+assert.equal(recoveringAttendance.find(n => n.type === 'select').props.disabled, true);
+recoveringAttendance.button('Retry loading farms and workers').props.onClick();
+await recoveringAttendance.settle();
+assert.equal(setupAttempts, 2);
+assert.equal(recoveringAttendance.find(n => n.type === 'select').props.disabled, false);
+
+let invalidHourSaves = 0;
+const hourlyAttendance = pageHarness('../../frontend/src/app/(app)/attendance/page.tsx', {
+  getAttendanceSetup: async () => ({ farms: [{ id: 'farm', name: 'Test Farm' }], workers: [{ ...worker, employment_type: 'hourly', hourly_rate: 100 }] }),
+  getAttendance: async () => ({ attendance: {}, versions: {} }),
+  recordAttendance: async () => { invalidHourSaves++; return { versions: {} }; },
+});
+await hourlyAttendance.settle();
+hourlyAttendance.find(n => n.type === 'select').props.onChange({ target: { value: 'farm' } }); await hourlyAttendance.settle();
+for (const value of ['25', '-1', '2.345']) {
+  hourlyAttendance.find(n => n.props['aria-label'] === 'Hours for Test Worker').props.onChange({ target: { value } });
+}
+await hourlyAttendance.settle();
+assert.equal(invalidHourSaves, 0, 'Invalid hourly input must not block the automatic save queue');
+assert.equal(hourlyAttendance.toasts.length, 3);
+
+let releaseFarm!: () => void, farmCreates = 0;
+const farmPage = pageHarness('../../frontend/src/app/(app)/farms/page.tsx', {
+  getFarms: async () => ({ farms: [] }),
+  createFarm: async () => { farmCreates++; await new Promise<void>(resolve => { releaseFarm = resolve; }); },
+}, { '../../../context/AuthContext': { useAuth: () => ({ isAdmin: true, user: { id: 'admin', role: 'admin' }, refreshProfile: async () => {} }) } });
+await farmPage.settle();
+farmPage.button('+ Add Farm').props.onClick(); farmPage.render();
+farmPage.find(n => n.type === 'input' && n.props.placeholder === 'e.g. Munda, Phase 1').props.onChange({ target: { value: 'New Farm' } }); farmPage.render();
+const farmForm = farmPage.find(n => n.type === 'form');
+const creatingFarm = farmForm.props.onSubmit({ preventDefault() {} });
+await farmForm.props.onSubmit({ preventDefault() {} });
+assert.equal(farmCreates, 1, 'Rapid farm submits must not create duplicate farms');
+farmPage.render(); farmPage.find(n => n.type === farmPage.Modal).props.onClose(); farmPage.render();
+assert(farmPage.find(n => n.type === farmPage.Modal), 'A saving farm form must not close before the result');
+releaseFarm(); await creatingFarm; await farmPage.settle();
+
+let refreshPayments!: () => Promise<void>, releaseStaleSnapshot!: (value: any) => void, snapshotReads = 0;
+const refreshRace = pageHarness('../../frontend/src/app/(app)/payments/page.tsx', {
+  getPaymentsSnapshot: async () => {
+    if (++snapshotReads === 2) return new Promise(resolve => { releaseStaleSnapshot = resolve; });
+    return { workers: [{ ...worker, paid_amount: snapshotReads > 2 ? 10.25 : 0 }], payments: [], attendanceRecords: [] };
+  },
+  recordPayment: async () => ({}),
+}, { '../../../lib/useRefreshOnFocus': { useRefreshOnFocus(refresh: () => Promise<void>) { refreshPayments = refresh; } } });
+await refreshRace.settle();
+const refreshingPayments = refreshPayments(); refreshRace.render();
+assert.equal(refreshRace.button('Export Payments (Excel)').props.disabled, true, 'Exports must wait for fresh payment data');
+refreshRace.button('Pay').props.onClick(); refreshRace.render();
+refreshRace.find(n => n.type === 'input' && n.props.type === 'number').props.onChange({ target: { value: '10.25' } }); refreshRace.render();
+await refreshRace.find(n => n.type === 'form').props.onSubmit({ preventDefault() {} });
+releaseStaleSnapshot({ workers: [worker], payments: [], attendanceRecords: [] });
+await refreshingPayments; await refreshRace.settle();
+assert.equal(snapshotReads, 3, 'A completed payment must queue a fresh read after an older in-flight snapshot');
+assert(refreshRace.find(n => n.type === 'td' && refreshRace.text(n) === '₹10.25'), 'The visible paid balance must include the new payment');
+
+const paidHourly = { ...worker, employment_type: 'hourly', hourly_rate: 100, paid_amount: 200 };
+const paidHourlyRecords = [{ worker_id: worker.id, status: 'H:2', date: '2026-11-30' }];
+let paymentExport: any;
+const paidHourlyPage = pageHarness('../../frontend/src/app/(app)/payments/page.tsx', {}, {
+  '../../../lib/api': { api: { getPaymentsSnapshot: async () => ({ workers: [paidHourly], payments: [], attendanceRecords: paidHourlyRecords }) }, request: async () => ({ changes: [] }) },
+  '../../../lib/attendanceTotals': { workerAttendanceTotals, workerPendingUnits },
+  '../../../lib/lazyExports': { downloadWorkbook: async (_name: string, sheets: any) => { paymentExport = sheets; } },
+});
+await paidHourlyPage.settle();
+await paidHourlyPage.button('Export Payments (Excel)').props.onClick();
+assert.equal(paymentExport['Worker Balances'][0]['Total Hours Worked'], 2, 'Paid hourly work must remain in exports');
+assert.equal(paymentExport['Worker Balances'][0]['Hours Pending (approx.)'], 0);
+console.log('PASS: attendance setup retry, duplicate farm prevention, farm dialog locking, fresh payment refresh after overlapping reads, and fully paid hourly work in exports.');
 
 // A regular, farm-assigned account must have the same worker editor fields.
 let editableWorker: any = { ...worker, updated_at: 10, role: 'Field Worker', gender: null, phone: null, employment_type: 'daily', hourly_rate: 0, loan_amount: 25, paid_amount: 50 };
@@ -240,8 +350,8 @@ aiInput().props.onChange({ target: { value: 'Asha full day, North Farm, 2026-11-
 const aiForm = aiPage.find(n => n.type === 'form');
 aiForm.props.onSubmit({ preventDefault() {} }); aiForm.props.onSubmit({ preventDefault() {} }); aiPage.render();
 assert.equal(aiRequests.length, 1);
-assert.equal(aiPage.button('New chat').props.disabled, true);
-aiPage.button('New chat').props.onClick(); aiPage.render();
+assert.equal(aiPage.find(n => n.props['aria-label'] === 'Start new conversation').props.disabled, true);
+aiPage.find(n => n.props['aria-label'] === 'Start new conversation').props.onClick(); aiPage.render();
 finishAiReply({ reply: 'Review attendance for Asha.', mode: 'confirm', pendingToken: 'pending-attendance' }); await aiPage.settle();
 assert.equal(aiPage.button('Yes, save').props.disabled, false);
 aiPage.button('No, edit').props.onClick(); aiPage.render();
@@ -257,14 +367,14 @@ finishAiReply({ reply: 'Attendance saved.' }); await aiPage.settle();
 aiPage.find(n => n.props['aria-label'] === 'Voice options').props.onClick(); aiPage.render();
 assert.equal(aiPage.find(n => n.props.id === 'speech-language').props.value, 'en-IN');
 aiInput().props.onChange({ target: { value: 'Unsaved draft' } }); aiPage.render();
-aiPage.button('New chat').props.onClick(); aiPage.render();
+aiPage.find(n => n.props['aria-label'] === 'Start new conversation').props.onClick(); aiPage.render();
 assert.equal(aiInput().props.value, ''); assert.equal(aiPage.find(n => n.props['aria-label'] === 'Open attendance editor').props.disabled, false);
 assert.equal(aiPage.find(n => n.props['aria-label'] === 'Voice options').props['aria-expanded'], false);
 aiInput().props.onChange({ target: { value: 'Hello' } }); aiPage.render();
 aiPage.find(n => n.type === 'form').props.onSubmit({ preventDefault() {} }); aiPage.render();
 assert.equal(aiRequests.at(-1).pendingToken, undefined, 'New chat must discard an earlier attendance confirmation');
 finishAiReply({ reply: 'Hello.' }); await aiPage.settle();
-aiPage.button('New chat').props.onClick(); aiPage.render();
+aiPage.find(n => n.props['aria-label'] === 'Start new conversation').props.onClick(); aiPage.render();
 aiPage.find(n => n.props['aria-label'] === 'Open attendance editor').props.onClick(); aiPage.render();
 assert.equal(aiPage.find(n => n.type === AiEditor).props.isOpen, true, 'The attendance shortcut must open the picker');
 aiPage.find(n => n.type === AiEditor).props.onClose(); aiPage.render();

@@ -134,6 +134,14 @@ class Records<T extends Row> {
       { transaction: this.scope?.transaction, limit: take }) as T[];
   }
 
+  // A single date field supports both bounds through Firestore's automatic index.
+  async findDateRange(start: string, end: string, take: number): Promise<T[]> {
+    return await this.firestore().query(this.collection, [
+      filter('date', 'GREATER_THAN_OR_EQUAL', start),
+      filter('date', 'LESS_THAN_OR_EQUAL', end),
+    ], { transaction: this.scope?.transaction, limit: take }) as T[];
+  }
+
   async findByIds(ids: string[]) {
     const valid = [...new Set(ids)].filter((id) => typeof id === 'string' && id.length > 0 && !id.includes('/') && Buffer.byteLength(id) <= 1500);
     return await this.firestore().get(this.collection, valid, this.scope?.transaction) as Map<string, T>;

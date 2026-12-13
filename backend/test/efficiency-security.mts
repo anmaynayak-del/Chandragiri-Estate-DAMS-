@@ -86,14 +86,15 @@ try {
   assert.equal((named.data!.totals as any).attendance_records, 1);
   const natural = await estateContext('How much Asha earned at farm "General" on 2026-11-24?', admin);
   assert.equal((natural.data!.totals as any).earned, 380);
-  const followup = await estateContext('What about worker "Hourly" on 2026-11-24?', admin, JSON.stringify([{ user: 'Attendance for "Asha" at farm "General" on 2026-11-24', assistant: 'Earlier response' }]));
+  const followup = await estateContext('What about worker "Hourly" on 2026-11-24?', admin, JSON.stringify([{ selection: { intent: 'attendance', worker: 'Asha', farm: 'General', range: { start: '2026-11-24', end: '2026-11-24' } }, assistant: 'Earlier response' }]));
   assert.equal((followup.data!.totals as any).hours_worked, 2);
   assert.equal((followup.data!.totals as any).earned, 200);
   assert((await estateContext('Payments at farm "General" on 2026-11-24', admin)).clarification?.includes('not allocated'));
   const unknown = await estateContext('Attendance for "Missing" on 2026-11-24', admin);
   assert(unknown.clarification?.includes('uniquely'));
   assert((await estateContext('Attendance on 2026-02-30', admin)).clarification);
-  assert((await estateContext('Attendance from 2026-01-01 to 2026-12-31', admin)).clarification);
+  const annual = await estateContext('Attendance at farm "General" from 2026-01-01 to 2026-12-31', admin);
+  assert.equal((annual.data!.totals as any).attendance_records, 2);
   assert((await estateContext('Attendance', admin)).clarification?.includes('Which date'));
   assert((await estateContext('Payments on 2026-11-24', staff)).clarification?.includes('unavailable'));
   assert((await estateContext('Attendance on 2026-11-24', { ...staff, permissions: { farm_ids: [] } })).clarification?.includes('no assigned farms'));
@@ -112,6 +113,36 @@ try {
   assert(await verifyPassword(password, legacyHash)); assert(needsPasswordUpgrade(legacyHash)); assert.equal(needsPasswordUpgrade(password_hash), false);
   assert.equal((await call('/users/target', 'PUT', { password: 'x' }, token)).status, 400);
   assert.equal((await call('/auth/password', 'POST', { current_password: password, new_password: 'x' }, token)).status, 400);
+
+  await db.user.create({ data: { id: 'farm-editor', username: 'farm-editor', role: 'user', password_hash, permissions: JSON.stringify({ farm_ids: ['assigned'] }), updated_at: now, created_at: now } });
+  const editor = (await call('/auth/login', 'POST', { username: 'farm-editor', password })).data.token;
+  assert.equal((await call('/farms/assigned', 'PUT', { name: 'Updated assigned farm', location: 'Notes' }, editor)).status, 200);
+  assert.equal((await db.farm.findUniqueOrThrow({ where: { id: 'assigned' } })).name, 'Updated assigned farm');
+  assert.equal((await call('/farms/private', 'PUT', { name: 'Forbidden' }, editor)).status, 403);
+  assert.equal((await call('/farms/assigned', 'PUT', { archived: false }, editor)).status, 403);
+  assert.equal((await call('/farms/assigned', 'DELETE', undefined, editor)).status, 403);
+  assert.equal((await call('/farms/assigned', 'PUT', { name: 'General' }, token)).status, 200);
+
+  await db.user.create({ data: { id: 'viewer', username: 'viewer', role: 'user', password_hash, permissions: JSON.stringify({ farm_ids: ['assigned'], record_attendance: false }), updated_at: now, created_at: now } });
+  const viewer = (await call('/auth/login', 'POST', { username: 'viewer', password })).data.token;
+  const setup = await call('/snapshot?view=attendance', 'GET', undefined, viewer);
+  assert.equal(setup.status, 200);
+  assert.deepEqual(setup.data.farms.map((farm: any) => farm.id), ['assigned'], 'Read-only staff must be able to select their assigned farms');
+  assert.equal((await call('/attendance?date=2026-11-24&farm_id=assigned', 'GET', undefined, viewer)).status, 200);
+  assert.equal((await call('/attendance', 'POST', { date: '2026-11-25', farm_id: 'assigned', records: { asha: '1' }, expected: { asha: null } }, viewer)).status, 403);
+
+  for (const [id, date] of [
+    ['before', '2026-12-01T18:29:59.999Z'], ['start', '2026-12-01T18:30:00.000Z'],
+    ['end', '2026-12-02T18:29:59.999Z'], ['after', '2026-12-02T18:30:00.000Z'],
+  ]) await db.auditLog.create({ data: { id, username: 'admin', action_type: 'QA_DATE_BOUNDARY', action_description: id, created_at: Date.parse(date) } });
+  const dayLogs = await call('/logs?start_date=2026-12-02&end_date=2026-12-02&action_type=QA_DATE_BOUNDARY', 'GET', undefined, token);
+  assert.equal(dayLogs.status, 200);
+  assert.deepEqual(dayLogs.data.logs.map((entry: any) => entry.id).sort(), ['end', 'start'], 'Audit dates must match the displayed India calendar day');
+  assert.equal((await call('/logs?start_date=2026-02-30', 'GET', undefined, token)).status, 400);
+  assert.equal((await call('/logs?start_date=2026-12-03&end_date=2026-12-02', 'GET', undefined, token)).status, 400);
+  const firstLog = await call('/logs?limit=1', 'GET', undefined, token);
+  assert.equal(firstLog.data.logs.length, 1);
+  assert.equal(firstLog.data.total, await db.auditLog.countAll(), 'Pagination must retain the complete audit count');
 
   const snapshot = async () => JSON.stringify(await Promise.all([
     db.user.findMany(), db.worker.findMany(), db.farm.findMany(), db.attendanceRecord.findMany(), db.payment.findMany(), db.auditLog.findMany(), db.workerChange.findMany(), db.notificationEvent.findMany(), db.paymentRequest.findMany(),

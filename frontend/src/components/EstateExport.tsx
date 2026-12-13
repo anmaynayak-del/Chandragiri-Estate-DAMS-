@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { api, request } from '../lib/api';
-import { downloadEstateReport } from '../lib/estateExport';
+import { downloadEstateReport } from '../lib/lazyExports';
 import { localDateString } from '../lib/dates';
 import { Farm } from '../types';
 

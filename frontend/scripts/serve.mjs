@@ -3,6 +3,7 @@ import { readFile, stat } from 'node:fs/promises';
 import { join, resolve, sep } from 'node:path';
 import '../../backend/dist/config/local.js';
 import { app } from '../../backend/dist/app.js';
+import { isVersionedAsset, IMMUTABLE_CACHE_CONTROL } from './cache-headers.mjs';
 
 const root = resolve('out');
 const port = Number(process.env.FRONTEND_PORT || 3000);
@@ -40,6 +41,15 @@ createServer(async (req, res) => {
     if ((await stat(target)).isDirectory()) target = join(target, 'index.html');
     const data = await readFile(target);
     const extension = target.slice(target.lastIndexOf('.'));
+    // Match production only after the file was found: never cache a missing
+    // chunk or HTML error page under a fingerprinted asset URL.
+    if (isVersionedAsset(path)) {
+      for (const name of ['Cache-Control', 'CDN-Cache-Control', 'Cloudflare-CDN-Cache-Control']) {
+        res.setHeader(name, IMMUTABLE_CACHE_CONTROL);
+      }
+      res.removeHeader('Pragma');
+      res.removeHeader('Expires');
+    }
     res.writeHead(200, { 'Content-Type': mime[extension] || 'application/octet-stream' });
     res.end(req.method === 'HEAD' ? undefined : data);
   } catch {

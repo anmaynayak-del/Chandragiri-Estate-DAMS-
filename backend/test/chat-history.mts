@@ -17,14 +17,14 @@ process.env.GEMINI_API_KEY = 'isolated-test-key'; process.env.GEMINI_API_KEYS = 
 process.env.FIRESTORE_SERVICE_ACCOUNT = JSON.stringify({ client_email: 'test@example.invalid', private_key: generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs8', format: 'pem' }).toString() });
 const restore = installFirestoreDouble(), firestoreFetch = globalThis.fetch;
 const books = new Map<string, Map<string, string[][]>>();
-let sheetsDown = false, loseAppendReply = false, modelCalls = 0, appendCalls = 0, failAiAudit = false, modelPrompt = '';
+let sheetsDown = false, loseAppendReply = false, modelCalls = 0, appendCalls = 0, failAiAudit = false;
 const queryLimits: { collection: string; limit?: number }[] = [];
 let measuring = false, measuredReads = 0, measuredWrites = 0;
 globalThis.fetch = async (input, options = {}) => {
   const url = new URL(String(input));
   if (url.hostname === 'oauth2.googleapis.com') return Response.json({ access_token: 'test-token', expires_in: 3600 });
   const body = JSON.parse(String(options.body || '{}'));
-  if (url.hostname === 'generativelanguage.googleapis.com') { modelCalls++; modelPrompt = body.contents[0].parts[0].text; return Response.json({ candidates: [{ content: { parts: [{ text: 'Isolated assistant reply.' }] } }] }); }
+  if (url.hostname === 'generativelanguage.googleapis.com') { modelCalls++; return Response.json({ candidates: [{ content: { parts: [{ text: 'Isolated assistant reply.' }] } }] }); }
   if (url.hostname !== 'sheets.googleapis.com') {
     if (body.structuredQuery) queryLimits.push({ collection: body.structuredQuery.from[0].collectionId, limit: body.structuredQuery.limit });
     if (failAiAudit && url.pathname.endsWith(':commit') && body.writes?.some((write: any) => write.update?.fields?.action_type?.stringValue === 'AI_ATTENDANCE_CHANGE')) return Response.json({ error: { status: 'FAILED_PRECONDITION', message: 'Simulated audit failure' } }, { status: 400 });
@@ -92,7 +92,7 @@ try {
   assert.equal((await call('/ai', 'POST', { ...message, requestId: 'invalid' }, staff)).status, 400);
   assert.equal((await call('/ai', 'POST', message, staff)).status, 200);
   const replay = await call('/ai', 'POST', message, staff);
-  assert.equal(replay.status, 200); assert.equal(modelCalls, 1, 'A retried request must not call Gemini again');
+  assert.equal(replay.status, 200); assert.equal(modelCalls, 0, 'The estate overview and a stable replay must bypass Gemini');
   assert.equal((await readChat('staff', conversationId)).messages.length, 2);
   assert.equal((await call(`/ai/chats/${conversationId}`, 'GET', undefined, other)).status, 404);
   assert.equal((await call('/ai', 'POST', { ...message, requestId: randomUUID() }, other)).status, 404);
@@ -144,9 +144,10 @@ try {
   assert(JSON.stringify(everyone).includes('PRIVATE OTHER USER'));
   assert.equal((await call('/ai/chats/export?allUsers=true', 'GET', undefined, staff)).status, 403);
   assert.equal((await call('/reports?allChats=true', 'GET', undefined, staff)).status, 403);
-  assert.equal((await call('/ai/chats/export?start=invalid', 'GET', undefined, staff)).status, 400);
+  assert.equal((await call('/ai/chats/export?start=invalid', 'GET', undefined, admin)).status, 400);
+  assert.equal((await call('/ai/chats/export', 'GET', undefined, staff)).status, 403);
   const staffReport = await call('/reports', 'GET', undefined, staff);
-  assert.equal(staffReport.status, 200); assert(!JSON.stringify(staffReport.data).includes('PRIVATE OTHER USER'));
+  assert.equal(staffReport.status, 200); assert(!staffReport.data.sheets.some((sheet: any) => sheet.name === 'Chat History'), 'Staff reports must not bypass chat download restrictions'); assert(!JSON.stringify(staffReport.data).includes('PRIVATE OTHER USER'));
   assert.equal((await call('/reports?masters=true', 'GET', undefined, staff)).status, 403);
   assert.equal((await call('/reports?masters=true&start=2026-11-30', 'GET', undefined, admin)).status, 403);
   const adminReport = await call('/reports?allChats=true&audit=true&masters=true', 'GET', undefined, admin);
@@ -165,7 +166,7 @@ try {
   const firstBook = books.get('book-one')!, tab = [...firstBook.keys()][0], rows = firstBook.get(tab)!;
   const missing = rows.splice(1, 1)[0];
   await assert.rejects(chatExport('staff'), /missing|changed/);
-  assert.equal((await call('/ai/chats/export', 'GET', undefined, staff)).status, 503, 'An incomplete archive must not silently produce a partial export');
+  assert.equal((await call('/ai/chats/export?allUsers=true', 'GET', undefined, admin)).status, 503, 'An incomplete archive must not silently produce a partial export');
   rows.splice(1, 0, missing);
   const row = rows[1], original = row[6]; row[6] = 'tampered';
   await assert.rejects(chatExport('staff'), /verification/);
@@ -181,13 +182,19 @@ try {
   for (let i = 0; i < 30; i++) await db.payment.create({ data: { worker_id: 'asha', date: '2026-11-30', type: 'wage', amount: 1, created_at: now, updated_at: now } });
   queryLimits.length = 0;
   measuring = true;
-  assert.equal((await call('/ai', 'POST', { conversationId: randomUUID(), requestId: randomUUID(), prompt: 'Summarize the estate' }, admin)).status, 200);
+  const overview = await call('/ai', 'POST', { conversationId: randomUUID(), requestId: randomUUID(), prompt: 'Summarize the estate' }, admin);
+  assert.equal(overview.status, 200);
   measuring = false;
   assert(measuredReads <= 20, 'Estate overview must use counts rather than loading estate records');
   console.log(`QUOTA SAMPLE (isolated, estate overview): ${measuredReads} document reads and ${measuredWrites} writes for one new-chat question, before scheduled archiving and other app activity.`);
   assert(!queryLimits.some(query => ['farms', 'workers', 'attendance', 'payments'].includes(query.collection)), 'Overview must not download estate collections');
-  const context = JSON.parse(modelPrompt.split('ESTATE DATA:\n')[1].split('\n\nUSER QUESTION:')[0]);
-  assert(context.counts.workers >= 55); assert(context.counts.attendance_records >= 100);
+  assert.match(overview.data.reply, /Workers: 56\. Attendance records: 101\./);
+  assert.equal(modelCalls, 0);
+  const factThread = randomUUID();
+  const ask = (prompt: string) => call('/ai', 'POST', { conversationId: factThread, requestId: randomUUID(), prompt }, admin);
+  assert.match((await ask('Attendance for "Asha" at farm "North Farm" on 2026-11-30')).data.reply, /Asha/);
+  assert.match((await ask('What about 2026-11-29?')).data.reply, /2026-11-29.*Asha.*North Farm/);
+  assert.equal((await call('/ai/chats/' + factThread, 'GET', undefined, staff)).status, 404);
   queryLimits.length = 0;
   await archiveChatHistory('book-two');
   assert(!queryLimits.some((query) => query.collection === 'chatThreads'), 'An idle archive job must not reread every user’s ten retained conversations');
