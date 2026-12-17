@@ -322,7 +322,7 @@ export async function estateContext(prompt: string, user: AuthenticatedUser, pre
   const allTime = /\b(?:all time|ever|all recorded|already paid|lifetime)\b/i.test(detail);
   const namedHistory = worker && (wantsPayments || /\b(?:worked|earned|attendance history)\b/i.test(detail));
   if (!range && ((!allTime && !namedHistory && intent !== 'metrics') || assigned)) {
-    return clarification('Which date or date range should I check? Try today, last month, February 2024, or YYYY-MM-DD dates.');
+    return clarification('Which date or date range should I check? Try today, last month, February 2024, or DD-MM-YYYY dates.');
   }
   const limit = range && range.start === range.end ? MAX_DAY_ROWS : MAX_PERIOD_ROWS;
   const queryBudget = wantsAttendance && wantsPayments ? 16 : 32;

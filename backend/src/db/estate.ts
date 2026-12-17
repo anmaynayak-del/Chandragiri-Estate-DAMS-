@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { AttendanceRecord, AuditLog, Farm, Payment, User, Worker } from '@prisma/client';
 import { Fields, Filter, Firestore, FirestoreError, Write, encode } from './firestore';
 import { rateAt, validHoursStatus, hoursFromStatus, attendanceStatusLabel, WorkerInputError } from '../services/wages';
+import { formatDateDDMMYYYY } from '../services/dates';
 
 type Row = Fields & { id: string };
 type Condition = { equals?: string; startsWith?: string; gte?: string | number; lte?: string | number; lt?: string | number };
@@ -326,7 +327,7 @@ class Estate {
         }
         if ((existing?.status.startsWith('H:') || status.startsWith('H:')) && hoursFromStatus(existing?.status || '0') !== hoursFromStatus(status)) {
           await tx.workerChange.create({ data: { worker_id: workerId, worker_name: worker.name, kind: existing ? 'HOURS_CHANGE' : 'HOURS_RECORD', effective_from: date, created_at: now, username, farm_id: farmId,
-            before: String(hoursFromStatus(existing?.status || '0')), after: String(hoursFromStatus(status)), description: `${worker.name}: hours on ${date} at ${farm.name} ${existing ? 'changed' : 'recorded'} from ${hoursFromStatus(existing?.status || '0')} to ${hoursFromStatus(status)}` } });
+            before: String(hoursFromStatus(existing?.status || '0')), after: String(hoursFromStatus(status)), description: `${worker.name}: hours on ${formatDateDDMMYYYY(date)} at ${farm.name} ${existing ? 'changed' : 'recorded'} from ${hoursFromStatus(existing?.status || '0')} to ${hoursFromStatus(status)}` } });
         }
         const data = { status, revision: randomUUID(), recorded_by: username, updated_at: Math.max(now, (existing?.updated_at || 0) + 1) };
         if (existing) { await tx.attendanceRecord.patch([existing], data); versions[workerId] = attendanceVersion({ ...existing, ...data }); }
@@ -357,7 +358,7 @@ class Estate {
         }
         if (edit.action === 'remove') {
           if (!existing) throw new AttendanceChangedError();
-          if (existing.status.startsWith('H:')) await tx.workerChange.create({ data: { worker_id: worker.id, worker_name: worker.name, kind: 'HOURS_DELETE', effective_from: date, created_at: now, username, farm_id: farmId, before: String(hoursFromStatus(existing.status)), after: 'Deleted', description: `${worker.name}: ${hoursFromStatus(existing.status)} hours on ${date} at ${farm.name} deleted` } });
+          if (existing.status.startsWith('H:')) await tx.workerChange.create({ data: { worker_id: worker.id, worker_name: worker.name, kind: 'HOURS_DELETE', effective_from: date, created_at: now, username, farm_id: farmId, before: String(hoursFromStatus(existing.status)), after: 'Deleted', description: `${worker.name}: ${hoursFromStatus(existing.status)} hours on ${formatDateDDMMYYYY(date)} at ${farm.name} deleted` } });
           await tx.attendanceRecord.remove([existing]);
         } else {
           const hourly = rateAt(worker, date).employment_type === 'hourly';
@@ -371,7 +372,7 @@ class Estate {
         await tx.workerChange.create({ data: {
           worker_id: worker.id, worker_name: worker.name, kind: 'AI_ATTENDANCE_CHANGE', effective_from: date, created_at: now, username, farm_id: farmId,
           before: existing?.status ?? 'No record', after: edit.action === 'remove' ? 'Deleted' : edit.status!,
-          description: `Changes done in AI: ${worker.name} at ${farm.name} on ${date}: ${attendanceStatusLabel(existing?.status)} to ${edit.action === 'remove' ? 'Deleted' : attendanceStatusLabel(edit.status)}`,
+          description: `Changes done in AI: ${worker.name} at ${farm.name} on ${formatDateDDMMYYYY(date)}: ${attendanceStatusLabel(existing?.status)} to ${edit.action === 'remove' ? 'Deleted' : attendanceStatusLabel(edit.status)}`,
         } });
       }
       await tx.farm.patch([farm], { updated_at: now });

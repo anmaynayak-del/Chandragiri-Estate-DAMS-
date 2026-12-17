@@ -91,7 +91,7 @@ try {
   assert.equal(multiple.data.pendingToken, undefined);
   const combined = await call('/ai', 'POST', { prompt: 'Show earned wages and wage payments for "Manju" on 2026-12-01' }, token);
   assert.equal(combined.status, 200);
-  assert.match(combined.data.reply, /^2026-12-01.*Manju[\s\S]*Recorded earnings: INR 425\.[\s\S]*Recorded wage payments: INR 0\./);
+  assert.match(combined.data.reply, /^01-12-2026.*Manju[\s\S]*Recorded earnings: INR 425\.[\s\S]*Recorded wage payments: INR 0\./);
   assert.doesNotMatch(combined.data.reply, /Recorded loan (?:advances|repayments)|Overpaid/);
   assert.equal(modelCalls, 0, 'Read-only estate facts must bypass the model');
   failChatReads = true;

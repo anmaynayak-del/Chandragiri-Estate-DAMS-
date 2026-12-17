@@ -5,9 +5,10 @@ import { useToast } from '../../../context/ToastContext';
 import { api, request } from '../../../lib/api';
 import { Payment, Worker, PaymentType, AttendanceRecord } from '../../../types';
 import Modal from '../../../components/Modal';
+import DateInput from '../../../components/DateInput';
 import { downloadWorkbook } from '../../../lib/lazyExports';
 import { useRefreshOnFocus } from '../../../lib/useRefreshOnFocus';
-import { localDateString } from '../../../lib/dates';
+import { formatDateDDMMYYYY, formatDateTimeDDMMYYYY, localDateString } from '../../../lib/dates';
 import { workerAttendanceTotals, workerPendingUnits } from '../../../lib/attendanceTotals';
 import { money, rateAt } from '../../../lib/wages';
 import { useI18n } from '../../../context/I18nContext';
@@ -147,7 +148,7 @@ export default function PaymentsPage() {
   const handleExportPaymentsExcel = async () => {
     try {
       const { changes } = await request<{ changes: { description: string; created_at: number; username: string }[] }>('/workers/changes');
-      const notices = changes.map((change) => `${new Date(change.created_at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} | ${change.description} | By ${change.username}`);
+      const notices = changes.map((change) => `${formatDateTimeDDMMYYYY(change.created_at)} | ${change.description} | By ${change.username}`);
       const exportHoursColumn = workers.some((worker) => (workerStats[worker.id]?.hoursWorked || 0) > 0);
       const balancesData = workers.map((w) => {
         const { paid, loan, pending, rate, daysPending, hoursPending, earned } = workerBalance(w, today);
@@ -167,7 +168,7 @@ export default function PaymentsPage() {
       const transactionsData = payments.map((p) => {
         const workerName = p.worker?.name || workers.find((w) => w.id === p.worker_id)?.name || 'Unknown';
         return {
-          Date: p.date,
+          Date: formatDateDDMMYYYY(p.date),
           Worker: workerName,
           Type: p.type === 'wage' ? 'Wage Settlement' : p.type === 'advance_loan' ? 'Advance Loan' : 'Full Settlement',
           'Amount (₹)': p.amount,
@@ -175,7 +176,7 @@ export default function PaymentsPage() {
           'Recorded By': p.recorded_by || 'Admin',
         };
       });
-      const dateStr = localDateString();
+      const dateStr = formatDateDDMMYYYY(localDateString());
       await downloadWorkbook(`Chandragiri_Payments_Report_${dateStr}.xlsx`, { 'Worker Balances': balancesData, Transactions: transactionsData }, notices);
       showToast('Payments report exported to Excel');
     } catch (err) {
@@ -387,9 +388,8 @@ export default function PaymentsPage() {
             <label htmlFor="payment-date" className="block text-xs font-bold text-[#6B7057] uppercase tracking-wider mb-1.5">
               Date
             </label>
-            <input
+            <DateInput
               id="payment-date"
-              type="date"
               value={paymentDate}
               onChange={(e) => setPaymentDate(e.target.value)}
               required

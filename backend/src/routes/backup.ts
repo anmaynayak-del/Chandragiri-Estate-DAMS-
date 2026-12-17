@@ -3,6 +3,7 @@ import { requireAuth } from '../middleware/auth';
 import { requireAdmin } from '../middleware/admin';
 import { sheetsSettings, saveSheetsSettings, runBackup } from '../services/sheetsService';
 import { logAuditEvent } from '../services/auditService';
+import { normalizeDate } from '../services/dates';
 
 export const backupRouter = Router();
 backupRouter.use(requireAuth, requireAdmin);
@@ -18,7 +19,9 @@ backupRouter.post('/sync', async (req, res) => {
   try {
     const { start, end, farms, audit } = req.body || {};
     if (farms !== undefined && (!Array.isArray(farms) || farms.some((id: unknown) => typeof id !== 'string'))) { res.status(400).json({ error: 'Invalid farm selection' }); return; }
+    const normStart = typeof start === 'string' && start ? (normalizeDate(start) ?? start) : undefined;
+    const normEnd = typeof end === 'string' && end ? (normalizeDate(end) ?? end) : undefined;
     await logAuditEvent({ action_type: 'BACKUP_REQUEST', action_description: 'Admin requested a Google Sheets backup', username: req.user!.username, user_id: req.user!.id, req });
-    res.json(await runBackup({ filter: { start, end, farms, audit: !!audit } }));
+    res.json(await runBackup({ filter: { start: normStart, end: normEnd, farms, audit: !!audit } }));
   } catch (error) { res.status(503).json({ error: (error as Error).message }); }
 });

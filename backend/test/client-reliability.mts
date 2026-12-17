@@ -7,6 +7,7 @@ import { request, REQUEST_TIMEOUT_MS } from '../../frontend/src/lib/api.ts';
 import * as wages from '../../frontend/src/lib/wages.ts';
 import * as access from '../../frontend/src/lib/access.ts';
 import { AttendanceAutosave } from '../../frontend/src/lib/attendanceAutosave.ts';
+import { formatDateDDMMYYYY, formatDateTimeDDMMYYYY, parseDDMMYYYYToIso, normalizeDateToIso } from '../../frontend/src/lib/dates.ts';
 import { workerPendingUnits, workerAttendanceTotals } from '../../frontend/src/lib/attendanceTotals.ts';
 
 const require = createRequire(new URL('../../frontend/package.json', import.meta.url));
@@ -87,11 +88,13 @@ function pageHarness(file: string, api: object, extras: Record<string, any> = {}
     '../../../context/ToastContext': { useToast: () => ({ showToast }) },
     '../../../context/AuthContext': { useAuth: () => ({ isAdmin: true, user: { id: 'admin', role: 'admin' } }) },
     '../../../components/Modal': { __esModule: true, default: Modal },
+    '../../../components/DateInput': { __esModule: true, default: Symbol('DateInput') },
     './Modal': { __esModule: true, default: Modal },
+    './DateInput': { __esModule: true, default: Symbol('DateInput') },
     '../lib/api': { api },
-    '../lib/dates': { localDateString: () => '2026-11-30' },
+    '../lib/dates': { localDateString: () => '2026-11-30', formatDateDDMMYYYY, formatDateTimeDDMMYYYY, parseDDMMYYYYToIso, normalizeDateToIso },
     '../lib/wages': wages,
-    '../../../lib/dates': { localDateString: () => '2026-11-30' },
+    '../../../lib/dates': { localDateString: () => '2026-11-30', formatDateDDMMYYYY, formatDateTimeDDMMYYYY, parseDDMMYYYYToIso, normalizeDateToIso },
     '../../../lib/wages': wages,
     '../../../lib/access': access,
     '../../../lib/useRefreshOnFocus': { useRefreshOnFocus() {} },
@@ -126,7 +129,27 @@ function pageHarness(file: string, api: object, extras: Record<string, any> = {}
   return { render, settle, find, button, toasts, listeners, Modal, text };
 }
 
+const dateInputChanges: string[] = [];
+const dateInputHost = pageHarness('../../frontend/src/components/DateInput.tsx', {}, {
+  'lucide-react': { Calendar: Symbol('Calendar') },
+  '../lib/dates': { localDateString: () => '2026-11-30', formatDateDDMMYYYY, isValidIsoDate: (v: unknown) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) && Number.isFinite(Date.parse(v + 'T00:00:00Z')) && new Date(v + 'T00:00:00Z').toISOString().slice(0, 10) === v, parseDDMMYYYYToIso },
+}, { id: 'test-date', value: '2026-11-30', onChange: (e: { target: { value: string } }) => dateInputChanges.push(e.target.value) });
+const dateTextInput = () => dateInputHost.find(n => n.type === 'input' && n.props.type === 'text');
+assert.equal(dateTextInput().props.value, '30-11-2026');
+assert.equal(dateTextInput().props.placeholder, 'DD-MM-YYYY');
+dateTextInput().props.onChange({ target: { value: '17122026' } }); dateInputHost.render();
+assert.equal(dateTextInput().props.value, '17-12-2026');
+assert.equal(dateInputChanges.at(-1), '2026-12-17');
+const countBeforeInvalid = dateInputChanges.length;
+dateTextInput().props.onChange({ target: { value: '29022023' } }); dateInputHost.render();
+assert.equal(dateInputChanges.length, countBeforeInvalid, 'Invalid DD-MM-YYYY dates must not emit to parent state');
+
 const worker = { id: 'worker', name: 'Test Worker', daily_wage: 500, overtime_charge: 80, loan_amount: 0, paid_amount: 0, is_active: true };
+assert.equal(formatDateDDMMYYYY('2026-11-30'), '30-11-2026');
+assert.equal(parseDDMMYYYYToIso('30-11-2026'), '2026-11-30');
+assert.equal(parseDDMMYYYYToIso('29-02-2023'), null);
+assert.equal(normalizeDateToIso('17-12-2026'), '2026-12-17');
+assert.match(formatDateTimeDDMMYYYY(Date.UTC(2026, 11, 17, 1, 0, 0)), /^17-12-2026, /);
 let saved: Record<string, string> = { worker: '1' }, version: string | null = 'prior-version';
 const attendanceRequests: any[] = [];
 const attendance = pageHarness('../../frontend/src/app/(app)/attendance/page.tsx', {

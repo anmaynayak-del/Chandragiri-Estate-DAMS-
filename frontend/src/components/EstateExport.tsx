@@ -5,6 +5,7 @@ import { useToast } from '../context/ToastContext';
 import { api, request } from '../lib/api';
 import { downloadEstateReport } from '../lib/lazyExports';
 import { localDateString } from '../lib/dates';
+import DateInput from './DateInput';
 import { Farm } from '../types';
 
 export default function EstateExport({ cloud = false }: { cloud?: boolean }) {
@@ -26,8 +27,8 @@ export default function EstateExport({ cloud = false }: { cloud?: boolean }) {
   return <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 space-y-4">
     <h2 className="font-bold text-lg text-[var(--text-strong)]">Export attendance and wages</h2>
     <div className="grid gap-3 sm:grid-cols-2">
-      <label className="text-sm">Start date<input aria-label="Export start date" type="date" value={start} onChange={(e) => setStart(e.target.value)} className="mt-1 block w-full rounded-lg border border-[var(--border)] p-2" /></label>
-      <label className="text-sm">End date<input aria-label="Export end date" type="date" value={end} onChange={(e) => setEnd(e.target.value)} className="mt-1 block w-full rounded-lg border border-[var(--border)] p-2" /></label>
+      <label className="text-sm">Start date<DateInput aria-label="Export start date" value={start} onChange={(e) => setStart(e.target.value)} wrapperClassName="mt-1" className="block w-full rounded-lg border border-[var(--border)] p-2" /></label>
+      <label className="text-sm">End date<DateInput aria-label="Export end date" value={end} onChange={(e) => setEnd(e.target.value)} wrapperClassName="mt-1" className="block w-full rounded-lg border border-[var(--border)] p-2" /></label>
     </div>
     <fieldset className="flex flex-wrap gap-3 text-sm"><legend className="mb-2 font-semibold">Farms (leave unchecked for all farms)</legend>{farms.map((farm) => <label key={farm.id} className="flex items-center gap-2"><input type="checkbox" checked={selected.includes(farm.id)} onChange={(e) => setSelected((ids) => e.target.checked ? [...ids, farm.id] : ids.filter((id) => id !== farm.id))} />{farm.name}</label>)}</fieldset>
     {isAdmin && <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={audit} onChange={(e) => setAudit(e.target.checked)} />Include audit logs for this date range</label>}

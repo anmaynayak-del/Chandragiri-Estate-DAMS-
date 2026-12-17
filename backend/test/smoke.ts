@@ -319,9 +319,11 @@ async function main() {
     const hourlyRows = monthly.rows.filter((row: any[]) => row[1] === 'Hourly JCB');
     assert.equal(dailyRows[0][monthly.rows[0].indexOf('Total Earned')].value, 300); assert.equal(dailyRows[1][monthly.rows[0].indexOf('Total Earned')].value, 325);
     assert.equal(hourlyRows[0][monthly.rows[0].indexOf('Total Earned')].value, 125); assert.equal(hourlyRows[1][monthly.rows[0].indexOf('Total Earned')].value, 210);
-    assert.ok(monthly.notices.some((notice: string) => /300.*325.*2026-02-01/.test(notice)));
+    assert.ok(monthly.notices.some((notice: string) => /300.*325.*01-02-2026/.test(notice)));
     assert.ok(featureReport.data.sheets.some((sheet: any) => sheet.name === 'Work Details'));
     assert.equal(rateAt(raised.data.worker, '2026-01-01').daily_wage, 300);
+    assert.equal((await call('/attendance?date=01-02-2026&farm_id=' + featureFarm, 'GET', undefined, token)).data.attendance['2026-02-01'][featureFarm][hourly.id], 'H:3.5');
+    assert.equal((await call('/reports?start=01-01-2026&end=28-02-2026&farms=' + featureFarm, 'GET', undefined, token)).status, 200);
     assert.equal((await call('/ai/transcribe', 'POST', { audio: 'invalid', mimeType: 'audio/webm', language: 'en-IN' }, token)).status, 400);
     assert.equal((await call('/ai/transcribe', 'POST', { audio: Buffer.alloc(120, 1).toString('base64'), mimeType: 'text/html', language: 'en-IN' }, token)).status, 400);
     if (mock) assert.equal((await call('/ai/transcribe', 'POST', { audio: Buffer.alloc(120, 1).toString('base64'), mimeType: 'audio/webm', language: 'kn-IN' }, token)).data.text, 'Test assistant response');

@@ -1,4 +1,4 @@
-import { isDate } from './dates';
+import { isDate, parseDDMMYYYY } from './dates';
 import { countWords, currentWords, listWords, loanWords, pendingWords, readRank, requestedAttendance, requestedBalances,
   requestedTransactions, wageWords, type BalanceMetric, type DirectorySelection, type FinancialList, type PeriodMetric } from './aiMetrics';
 
@@ -16,15 +16,17 @@ export const shiftDay = (date: string, days: number) =>
 const months = 'january february march april may june july august september october november december'.split(' ');
 const monthPattern = months.map(name => name.length <= 4 ? name : name.slice(0, 3) + '(?:' + name.slice(3) + ')?').join('|');
 const relativePattern = /\b(today|yesterday|this week|last week|this month|last month|this year|last year)\b/gi;
-const dateHelp = 'Please use one valid date or an inclusive start and end date in YYYY-MM-DD format.';
+const dateHelp = 'Please use one valid date or an inclusive start and end date in DD-MM-YYYY format.';
 
 export function readQuestionDate(question: string, today: string): DateRange | 'invalid' | undefined {
   const raw = question.replace(/"[^"]*"/g, '');
-  const dates = raw.match(/\b\d{4}-\d{1,2}-\d{1,2}\b/g) || [];
+  const rawDates = raw.match(/\b\d{4}-\d{1,2}-\d{1,2}\b|\b\d{1,2}-\d{1,2}-\d{4}\b/g) || [];
+  const dates = rawDates.map((value) => (/^\d{4}-/.test(value) ? (isDate(value) ? value : null) : parseDDMMYYYY(value)));
+  const stripped = raw.replace(/\b\d{4}-\d{1,2}-\d{1,2}\b|\b\d{1,2}-\d{1,2}-\d{4}\b/g, ' ');
   const relative = [...new Set((raw.match(relativePattern) || []).map(value => value.toLowerCase()))];
   const named = [...raw.matchAll(new RegExp('\\b(' + monthPattern + ')\\.?\\s+(\\d{4})\\b', 'gi'))];
-  const dayNumber = raw.match(/\b\d{1,2}[/. -]\d{1,2}[/. -]\d{2,4}\b/g);
-  if (dayNumber || dates.some(date => !isDate(date)) || dates.length > 2 ||
+  const dayNumber = stripped.match(/\b\d{1,2}[/. -]\d{1,2}[/. -]\d{2,4}\b/g);
+  if (dayNumber || dates.some(date => !date) || dates.length > 2 ||
       relative.length + named.length + Number(dates.length > 0) > 1) return 'invalid';
   if (dates.length) {
     const start = dates[0]!;
@@ -116,8 +118,8 @@ function normalize(question: string) {
 const estateWords = /\b(estate|chandragiri|farms?|blocks?|workers?|staff|attendance|present|absent|half.day|wages?|salary|salaries|earn(?:ed|ings)?|overtime|payments?|paid|pay|loans?|advances?|repayments?|balances?|payouts?|hourly|hours|worked|work.days|expenses?|settlements?|work.type)\b/i;
 const financialWords = /\b(wages?|salary|salaries|earn(?:ed|ings)?|expenses?|payments?|paid|pay|loans?|advances?|repayments?|balances?|payouts?|settlements?|due|owed)\b/i;
 const joined = /\s+(?:and|or|plus|as well as|along with|together with|versus|vs\.?)\s+|\s*[,;&+/]\s*/i;
-const workerStop = /\s+(?:(?:on|from|between|today|yesterday|this|last|in|at|during|across|as of|for the|work|worked|earns?|earned|get paid|been paid|was paid|paid|owe[sd]?|has|have|receive[ds]?|present|absent)\b|\d{4}-\d)|[?!;\n,]|$/i;
-const farmStop = /\s+(?:(?:on|from|between|today|yesterday|this|last|for|during|across|as of)\b|\d{4}-\d)|[?!;\n,]|$/i;
+const workerStop = /\s+(?:(?:on|from|between|today|yesterday|this|last|in|at|during|across|as of|for the|work|worked|earns?|earned|get paid|been paid|was paid|paid|owe[sd]?|has|have|receive[ds]?|present|absent)\b|\d{4}-\d|\d{1,2}-\d{1,2}-\d{4})|[?!;\n,]|$/i;
+const farmStop = /\s+(?:(?:on|from|between|today|yesterday|this|last|for|during|across|as of)\b|\d{4}-\d|\d{1,2}-\d{1,2}-\d{4})|[?!;\n,]|$/i;
 const nameToken = /^[\p{L}\p{M}][\p{L}\p{M}\d .'-]*$/u;
 const vagueName = /^(?:all|the|each|every|our|my|workers?|staff|farms?|estate|today|yesterday|total|how|what|wages?|attendance|payments?|that|this|them|him|her|it|me|they|someone|anyone|who|which|i|a|one|more than one|multiple|any|both|months?|active|inactive|archived|current|currently|now|an?|highest|lowest|most|least|distinct|unique|number|count|years?|salar(?:y|ies))(?:\s|$)/i;
 const followupWord = /^(?:and|what about|how about|same|their|his|her)\b|\b(?:that worker|that farm|same worker|same farm|same dates?|that period|they|them|he|she|already paid|already pay)\b/i;

@@ -144,6 +144,7 @@ try {
   assert(JSON.stringify(everyone).includes('PRIVATE OTHER USER'));
   assert.equal((await call('/ai/chats/export?allUsers=true', 'GET', undefined, staff)).status, 403);
   assert.equal((await call('/reports?allChats=true', 'GET', undefined, staff)).status, 403);
+  assert.equal((await call('/ai/chats/export?start=01-01-2000&end=01-01-2000', 'GET', undefined, admin)).status, 200);
   assert.equal((await call('/ai/chats/export?start=invalid', 'GET', undefined, admin)).status, 400);
   assert.equal((await call('/ai/chats/export', 'GET', undefined, staff)).status, 403);
   const staffReport = await call('/reports', 'GET', undefined, staff);
@@ -193,7 +194,7 @@ try {
   const factThread = randomUUID();
   const ask = (prompt: string) => call('/ai', 'POST', { conversationId: factThread, requestId: randomUUID(), prompt }, admin);
   assert.match((await ask('Attendance for "Asha" at farm "North Farm" on 2026-11-30')).data.reply, /Asha/);
-  assert.match((await ask('What about 2026-11-29?')).data.reply, /2026-11-29.*Asha.*North Farm/);
+  assert.match((await ask('What about 29-11-2026?')).data.reply, /29-11-2026.*Asha.*North Farm/);
   assert.equal((await call('/ai/chats/' + factThread, 'GET', undefined, staff)).status, 404);
   queryLimits.length = 0;
   await archiveChatHistory('book-two');

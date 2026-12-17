@@ -68,6 +68,7 @@ try {
   assert.equal(allData.start, '2026-01-05');
   assert.ok(allData.end >= '2026-12-05');
   assert.equal(allData.sheets.find(sheet => sheet.name === 'Payments')!.rows.length, 3);
+  assert.equal(allData.sheets.find(sheet => sheet.name === 'Payments')!.rows[1][0], '05-01-2026');
   const bounded = await estateReport({start:'2026-11-16',end:'2026-11-17'});
   assert.equal(bounded.sheets.find(sheet => sheet.name === 'Payments')!.rows.length, 1);
   const olderAudit = Date.parse('2025-12-31T23:00:00+05:30');
@@ -78,11 +79,11 @@ try {
     { employment_type: 'daily', role: 'Field Worker', daily_wage: 500, hourly_rate: 0, overtime_charge: 80, effective_from: '0001-01-01' },
     { employment_type: 'daily', role: 'Field Worker', daily_wage: 600, hourly_rate: 0, overtime_charge: 80, effective_from: '2026-11-17' },
   ]) } });
-  await db.workerChange.create({ data: { id: 'wage-change', worker_id: 'worker', worker_name: 'Export worker', kind: 'WAGE_CHANGE', effective_from: '2026-11-17', created_at: now, username: 'test', description: 'Export worker: INR 500 to INR 600, effective 2026-11-17' } });
+  await db.workerChange.create({ data: { id: 'wage-change', worker_id: 'worker', worker_name: 'Export worker', kind: 'WAGE_CHANGE', effective_from: '2026-11-17', created_at: now, username: 'test', description: 'Export worker: INR 500 to INR 600, effective 17-11-2026' } });
   const changedReport = await estateReport({ start: '2026-11-16', end: '2026-11-17' });
   const changedBytes = reportBytes(changedReport);
   const changedBook = XLSX.read(changedBytes, { type: 'array', cellStyles: true });
-  assert.match(changedBook.Sheets['MW-26'].A1.v, /500.*600.*2026-11-17/);
+  assert.match(changedBook.Sheets['MW-26'].A1.v, /500.*600.*17-11-2026/);
   assert.equal(changedBook.Sheets['MW-26'].H3.v, 930);
   assert.equal(changedBook.Sheets['MW-26'].H3.f, 'SUM(E3:E3)+G3');
   assert.equal(changedBook.Sheets['MW-26'].G3.f, 'COUNTIF(\'ATT-26\'!B4:AL4,"OT")*80');

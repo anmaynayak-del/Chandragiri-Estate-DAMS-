@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Bell } from 'lucide-react';
 import Modal from './Modal';
 import { api } from '../lib/api';
+import { formatDateTimeDDMMYYYY } from '../lib/dates';
 import type { InboxNotification } from '../types';
 import PageLink from './PageLink';
 import { useAuth } from '../context/AuthContext';
@@ -86,7 +87,7 @@ export default function NotificationBell() {
         <ul className="space-y-3">{items.map(item => <li key={item.id} className={`rounded-xl border border-[#D9D9B8] p-4 ${item.read_at ? '' : 'bg-[#EFEFD8]'}`}>
           <p className="font-bold text-[#242817]">{item.title}</p>
           <p className="mt-1 break-words text-sm text-[#3E452B]">{item.message}</p>
-          <p className="mt-2 text-xs text-[#6B7057]">{new Date(item.created_at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}</p>
+          <p className="mt-2 text-xs text-[#6B7057]">{formatDateTimeDDMMYYYY(item.created_at)}</p>
           <div className="mt-3 flex items-center justify-between gap-3">
             <PageLink href={item.url} onClick={() => setOpen(false)} className="text-sm font-bold underline">View details</PageLink>
             {!item.read_at && <button type="button" disabled={busy || loading} onClick={() => void markRead([item.id])} className="text-sm font-semibold underline disabled:opacity-50">Mark as read</button>}

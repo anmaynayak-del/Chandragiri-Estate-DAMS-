@@ -4,7 +4,7 @@ import jwt from 'jsonwebtoken';
 import type { Farm, Worker, User } from '@prisma/client';
 import { ENV } from '../config/env';
 import { db, AttendanceEdit, attendanceVersion, AttendanceChangedError } from '../db/estate';
-import { isDate } from './dates';
+import { formatDateDDMMYYYY, isDate, normalizeDate } from './dates';
 import { canUseFarm } from './farmAccess';
 import { writeAuditEvent, dispatchAuditNotification } from './auditService';
 
@@ -45,7 +45,7 @@ const stripIntro = (value: string) => value.trim()
   .trim();
 const segments = (value: string) => value.split(/[,;\n]+/).map((part) => part.trim()).filter(Boolean);
 const parseWorkerStatus = (part: string) => {
-  const cleaned = stripIntro(part).replace(/\b\d{4}-\d{2}-\d{2}\b/g, '').replace(/\b(?:today|on)\b\s*$/i, '').trim();
+  const cleaned = stripIntro(part).replace(/\b(?:\d{4}-\d{2}-\d{2}|\d{1,2}[\/-]\d{1,2}[\/-]\d{4})\b/g, '').replace(/\b(?:today|on)\b\s*$/i, '').trim();
   const match = cleaned.match(/^(.*?)\s*(?:[:=\-]\s*|\s+)(full\s*day|full|half\s*day|half|overtime|ot|absent|present|0\.5|1|0)$/i);
   return match ? { workerName: match[1].trim(), status: statusValue(match[2]) } : null;
 };
@@ -86,15 +86,16 @@ function preview(draft: Draft, mode: 'confirm' | 'edit' = 'confirm'): ChatReply 
     : 'Save these attendance changes? Choose Yes or No. No lets you edit a person before saving.';
   const pendingToken = signDraft(draft);
   if (pendingToken.length > 64_000) throw new WorkerInputError('This preview is too large. Select fewer workers.');
-  return { reply: `Attendance for ${draft.date} at ${draft.farmName}:\n${lines.join('\n')}\n\n${tail}`, pendingToken, mode,
+  return { reply: `Attendance for ${formatDateDDMMYYYY(draft.date)} at ${draft.farmName}:\n${lines.join('\n')}\n\n${tail}`, pendingToken, mode,
     attendancePreview: { date: draft.date, farmId: draft.farmId, farmName: draft.farmName, entries: draft.entries.map((entry) => ({ workerId: entry.workerId, workerName: entry.workerName, before: entry.before, after: entry.action === 'remove' ? null : entry.status! })) },
   };
 }
 
 export async function prepareAttendanceSelection(input: { date?: unknown; farm_id?: unknown; records?: unknown; expected?: unknown }, owner: string, revision: number): Promise<ChatReply> {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new WorkerInputError('Choose a date, farm and attendance selections.');
-  const { date, farm_id: farmId, records, expected } = input;
-  if (!isDate(date) || typeof farmId !== 'string' || !farmId || !records || typeof records !== 'object' || Array.isArray(records)) throw new WorkerInputError('Choose a valid date, farm and attendance selections.');
+  const { date: rawDate, farm_id: farmId, records, expected } = input;
+  const date = normalizeDate(rawDate);
+  if (!date || typeof farmId !== 'string' || !farmId || !records || typeof records !== 'object' || Array.isArray(records)) throw new WorkerInputError('Choose a valid date, farm and attendance selections.');
   const selections = Object.entries(records);
   if (!selections.length || selections.length > 100 || selections.some(([, status]) => typeof status !== 'string' || (!['1', '0.5', 'OT', '0'].includes(status) && !validHoursStatus(status)))) throw new WorkerInputError('Select attendance for 1 to 100 workers. Use daily statuses or hours from 0 to 24.');
   if (!expected || typeof expected !== 'object' || Array.isArray(expected) || selections.some(([id]) => !Object.hasOwn(expected, id) || ((expected as Record<string, unknown>)[id] !== null && typeof (expected as Record<string, unknown>)[id] !== 'string'))) throw new AttendanceVersionRequiredError('Reload attendance before reviewing these changes.');
@@ -134,13 +135,13 @@ export function isAttendanceCommand(prompt: string): boolean {
   if (/^\s*(?:how|what|why|when|where|who|explain|show|list|display|read|check|tell|was|were|did|is|are|has)\b/i.test(command)) return false;
   return (/\b(?:add|mark|record|update|set|edit|remove|delete|clear)\b/i.test(command) &&
     /\b(?:attendance|half|full|overtime|absent|present)\b/i.test(command)) ||
-    (/\b(?:half\s*day|full\s*day|overtime|absent|present)\b/i.test(command) && /[,;\n]|\d{4}-\d{2}-\d{2}/.test(command));
+    (/\b(?:half\s*day|full\s*day|overtime|absent|present)\b/i.test(command) && /[,;\n]|\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}[\/-]\d{1,2}[\/-]\d{4}\b/.test(command));
 }
 
 export async function prepareAttendance(prompt: string, owner: string, revision: number): Promise<ChatReply> {
   const dates = prompt.match(/\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}[\/-]\d{1,2}[\/-]\d{4}\b/g) || [];
-  const normalized = dates.map((value) => { if (/^\d{4}-/.test(value)) return value; const [day, month, year] = value.split(/[\/-]/); return year + '-' + month.padStart(2, '0') + '-' + day.padStart(2, '0'); });
-  if (normalized.length > 1 || normalized.some((value) => !isDate(value))) return { reply: 'Please use one valid date, as YYYY-MM-DD or DD-MM-YYYY.' };
+  const normalized = dates.map((value) => (/^\d{4}-/.test(value) ? (isDate(value) ? value : null) : normalizeDate(value.replace(/\//g, '-'))));
+  if (normalized.length > 1 || normalized.some((value) => !value)) return { reply: 'Please use one valid date in DD-MM-YYYY format.' };
   const date = normalized[0] || todayInIndia();
   const [farms, workers, account]: [Farm[], Worker[], User | null] = await Promise.all([db.farm.findMany(), db.worker.findMany(), db.user.findUnique({ where: { id: owner } })]);
   const text = dates.reduce((value, dateText) => value.replace(dateText, ' '), prompt);
@@ -177,7 +178,7 @@ export async function prepareAttendance(prompt: string, owner: string, revision:
       if (!worker.is_active) return { reply: worker.name + ' is inactive. Activate the worker before marking attendance.' };
     }
     const before = prior.get(worker.id) ?? null;
-    if (remove && before === null) return { reply: worker.name + ' has no saved attendance for ' + date + ' at ' + farm.name + '.' };
+    if (remove && before === null) return { reply: worker.name + ' has no saved attendance for ' + formatDateDDMMYYYY(date) + ' at ' + farm.name + '.' };
     entries.push({ workerId: worker.id, workerName: worker.name, action: remove ? 'remove' : 'set', status: status || undefined, before, beforeVersion: attendanceVersion(current.find((record) => record.worker_id === worker.id)) });
   }
   return preview({ purpose: 'attendance-draft', prompts: [prompt], owner, revision, date, farmId: farm.id, farmName: farm.name, entries });
@@ -193,12 +194,12 @@ export async function continueAttendance(prompt: string, token: string, owner: s
   if (['no', 'n'].includes(choice)) return { response: preview(draft, 'edit') };
   if (['yes', 'y', 'confirm'].includes(choice)) {
     let eventId: string | null = null;
-    const response = { reply: `Saved ${draft.entries.length} attendance change${draft.entries.length === 1 ? '' : 's'} for ${draft.date} at ${draft.farmName} in Firestore.`, changed: true };
+    const response = { reply: `Saved ${draft.entries.length} attendance change${draft.entries.length === 1 ? '' : 's'} for ${formatDateDDMMYYYY(draft.date)} at ${draft.farmName} in Firestore.`, changed: true };
     await db.applyAttendanceEdits(draft.date, draft.farmId, draft.entries, username, async (tx) => {
       const currentAccount = await tx.user.findUnique({ where: { id: owner } });
       if (!currentAccount || currentAccount.updated_at !== revision || !canUseFarm({ ...currentAccount, permissions: currentAccount.permissions ? JSON.parse(currentAccount.permissions) : {} }, draft.farmId)) throw new AttendanceAccessError('Your attendance access changed. Sign in again and reload attendance.');
       const event = await writeAuditEvent(tx, {
-        action_type: 'AI_ATTENDANCE_CHANGE', action_description: `Changes done in AI: ${username} confirmed ${draft.entries.length} attendance ${draft.entries.length === 1 ? 'change' : 'changes'} at '${draft.farmName}' on ${draft.date}`,
+        action_type: 'AI_ATTENDANCE_CHANGE', action_description: `Changes done in AI: ${username} confirmed ${draft.entries.length} attendance ${draft.entries.length === 1 ? 'change' : 'changes'} at '${draft.farmName}' on ${formatDateDDMMYYYY(draft.date)}`,
         username, user_id: owner, req,
         details: { source: 'AI', prompts: draft.prompts, confirmation: prompt, date: draft.date, farm_id: draft.farmId, farm_name: draft.farmName, changes: draft.entries.map(({ workerId, workerName, action, status, before }) => ({ workerId, workerName, action, status, before })) },
       });

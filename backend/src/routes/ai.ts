@@ -9,6 +9,7 @@ import { AttendanceChangedError } from '../db/estate';
 import { isPrivatePrompt } from '../services/aiQuestion';
 import { WorkerInputError } from '../services/wages';
 import { beginChat, completeChat, recentChats, readChat, ChatHistoryError, ChatContext, chatExport } from '../services/chatHistory';
+import { formatDateDDMMYYYY, normalizeDate } from '../services/dates';
 
 export const aiRouter = Router();
 
@@ -22,10 +23,10 @@ aiRouter.get('/chats/export', async (req, res) => {
   if (req.user!.role !== 'admin') { res.status(403).json({ error: 'Chat downloads require administrator access' }); return; }
   try {
     if (req.query.allUsers === 'true' && req.user!.role !== 'admin') { res.status(403).json({ error: 'Only administrators can export all users’ chats' }); return; }
-    const { isDate } = await import('../services/dates');
-    const start = typeof req.query.start === 'string' ? req.query.start : undefined, end = typeof req.query.end === 'string' ? req.query.end : undefined;
-    if ((start && !isDate(start)) || (end && !isDate(end)) || (start && end && start > end)) { res.status(400).json({ error: 'Choose valid export dates' }); return; }
-    res.json({ start: start || 'all', end: end || 'dates', sheets: [await chatExport(req.query.allUsers === 'true' ? undefined : req.user!.id, start, end)] });
+    const rawStart = typeof req.query.start === 'string' ? req.query.start : undefined, rawEnd = typeof req.query.end === 'string' ? req.query.end : undefined;
+    const start = rawStart ? normalizeDate(rawStart) : undefined, end = rawEnd ? normalizeDate(rawEnd) : undefined;
+    if ((rawStart && !start) || (rawEnd && !end) || (start && end && start > end)) { res.status(400).json({ error: 'Choose valid export dates' }); return; }
+    res.json({ start: start || 'all', end: end || 'dates', sheets: [await chatExport(req.query.allUsers === 'true' ? undefined : req.user!.id, start || undefined, end || undefined)] });
   } catch { res.status(503).json({ error: 'The complete chat archive could not be read. Check Google Sheets access and try again; no incomplete export was downloaded.' }); }
 });
 aiRouter.get('/chats/:id', async (req, res) => {
@@ -55,7 +56,7 @@ aiRouter.post('/attendance/preview', async (req, res) => {
   try {
     const reply = await prepareAttendanceSelection(req.body, req.user!.id, req.user!.updated_at);
     const preview = reply.attendancePreview!;
-    context = await beginChat(req.body, req.user!.id, req.user!.username, `Review attendance at ${preview.farmName} on ${preview.date}:\n${preview.entries.map((entry) => `${entry.workerName}: ${entry.before ?? 'Not recorded'} → ${entry.after ?? 'Remove'}`).join('\n')}`);
+    context = await beginChat(req.body, req.user!.id, req.user!.username, `Review attendance at ${preview.farmName} on ${formatDateDDMMYYYY(preview.date)}:\n${preview.entries.map((entry) => `${entry.workerName}: ${entry.before ?? 'Not recorded'} → ${entry.after ?? 'Remove'}`).join('\n')}`);
     if (context?.replay) { res.json(context.replay); return; }
     await completeChat(context, reply);
     res.json(reply);

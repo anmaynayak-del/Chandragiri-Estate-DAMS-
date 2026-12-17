@@ -7,6 +7,7 @@ import { useAuth } from '../../../context/AuthContext';
 import { ArrowUp, CalendarDays, Download, History, LoaderCircle, Mic, SlidersHorizontal, SquarePen, Square, X } from 'lucide-react';
 import { useRecordedVoice } from '../../../lib/useRecordedVoice';
 import AiAttendanceEditor from '../../../components/AiAttendanceEditor';
+import { formatDateDDMMYYYY } from '../../../lib/dates';
 import { attendanceStatusLabel } from '../../../lib/wages';
 import type { AiAttendancePreview } from '../../../types';
 
@@ -222,7 +223,7 @@ export default function AskAiPage() {
   };
   const attendanceSaved = (preview: AiAttendancePreview, reply: string) => {
     setMessages((previous) => [...previous,
-      { role: 'user', content: `Confirmed attendance at ${preview.farmName} on ${preview.date}:\n${preview.entries.map((entry) => `${entry.workerName}: ${attendanceStatusLabel(entry.before)} → ${attendanceStatusLabel(entry.after)}`).join('\n')}` },
+      { role: 'user', content: `Confirmed attendance at ${preview.farmName} on ${formatDateDDMMYYYY(preview.date)}:\n${preview.entries.map((entry) => `${entry.workerName}: ${attendanceStatusLabel(entry.before)} → ${attendanceStatusLabel(entry.after)}`).join('\n')}` },
       { role: 'assistant', content: reply },
     ]);
     setInput(''); setPendingToken(null); setPendingMode(null);

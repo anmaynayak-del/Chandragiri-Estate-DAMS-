@@ -1,5 +1,6 @@
 import * as XLSX from '@e965/xlsx';
 import { request } from './api';
+import { formatDateDDMMYYYY } from './dates';
 
 export type ReportCell = string | number | null | { value: number; formula: string };
 export type ReportSheet = { name: string; rows: ReportCell[][]; merges?: number[][]; widths?: number[]; headerRows?: number[]; notices?: string[] };
@@ -56,6 +57,6 @@ export async function downloadEstateReport(filter: ReportFilters) {
   const report = await request<EstateReport>(`${filter.chatsOnly ? '/ai/chats/export' : '/reports'}?${query}`);
   const bytes = reportBytes(report);
   const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
-  const link = document.createElement('a'); link.href = url; link.download = `Chandragiri_${report.start}_${report.end}.xlsx`;
+  const link = document.createElement('a'); link.href = url; link.download = `Chandragiri_${formatDateDDMMYYYY(report.start)}_${formatDateDDMMYYYY(report.end)}.xlsx`;
   document.body.appendChild(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(url), 30_000);
 }

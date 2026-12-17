@@ -5,6 +5,7 @@ import { runtimeValue } from '../config/runtime';
 import { estateReport, ReportFilter, ReportSheet, ReportCell } from './reportService';
 import { publishSystemNotification } from './notificationService';
 import { auditedMutation, type AuditLogParams } from './auditService';
+import { formatDateDDMMYYYY, indiaDateDDMMYYYY, indiaDateTimeDDMMYYYY } from './dates';
 
 type BackupOptions = { auditOnly?: boolean; filter?: ReportFilter };
 let coordinator: ((options: BackupOptions) => Promise<unknown>) | undefined;
@@ -94,7 +95,7 @@ async function archiveAudits(id: string) {
   const missing = logs.filter((log) => !ids.has(log.id));
   for (let start = 0; start < missing.length; start += 500) {
     await googleRequest(id, `/values/${encodeURIComponent("'Audit Archive'!A:F")}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`, 'POST', {
-      values: missing.slice(start, start + 500).map((log) => [log.id, new Date(log.created_at).toISOString(), log.username, log.action_type, log.action_description, log.details || '']),
+      values: missing.slice(start, start + 500).map((log) => [log.id, indiaDateTimeDDMMYYYY(log.created_at), log.username, log.action_type, log.action_description, log.details || '']),
     });
   }
   await updateSettings({ last_audit_sync: Date.now(), last_audit_cursor: Math.max(cursor, ...logs.map((log) => Number(log.created_at))) });
@@ -113,10 +114,9 @@ async function archiveWorkerChanges(id: string) {
   const archived = await googleRequest(id, `/values/${encodeURIComponent("'Worker Changes'!A:A")}`, 'GET');
   const ids = new Set((archived.values || []).map((row: string[]) => row[0]));
   const missing = changes.filter((change) => !ids.has(change.id));
-  const indiaTime = new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'medium' });
   for (let start = 0; start < missing.length; start += 500) {
     await googleRequest(id, `/values/${encodeURIComponent("'Worker Changes'!A:I")}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`, 'POST', {
-      values: missing.slice(start, start + 500).map((change) => [change.id, indiaTime.format(new Date(Number(change.created_at))), change.effective_from, change.worker_name, change.kind, change.description, change.username, change.before || '', change.after || '']),
+      values: missing.slice(start, start + 500).map((change) => [change.id, indiaDateTimeDDMMYYYY(Number(change.created_at)), formatDateDDMMYYYY(String(change.effective_from)), change.worker_name, change.kind, change.description, change.username, change.before || '', change.after || '']),
     });
   }
   await updateSettings({ last_change_cursor: Math.max(cursor, ...changes.map((change) => Number(change.created_at)), cursor || Date.now()) });
@@ -133,9 +133,9 @@ export async function syncGoogleSheets({ auditOnly = false, filter }: BackupOpti
     if (!auditOnly) {
       const report = await estateReport(filter || {});
       const [farms, workers, attendance, payments, paymentRequests, notifications, notificationEvents] = await Promise.all([db.farm.findMany(), db.worker.findMany(), db.attendanceRecord.findMany(), db.payment.findMany(), db.paymentRequest.findMany(), db.notification.findMany(), db.notificationEvent.findMany()]);
-      const date = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+      const date = indiaDateDDMMYYYY();
       // Daily immutable data snapshots include every record, regardless of report filters.
-      const snapshot: ReportSheet = { name: `Backup ${date}`, rows: [['Collection', 'ID', 'Record JSON', 'Backup Time'], ...Object.entries({ farms, workers, attendance, payments, paymentRequests, notifications, notificationEvents }).flatMap(([collection, records]) => records.map((record) => [collection, record.id, JSON.stringify(record), new Date().toISOString()]))], widths: [18, 38, 100, 26], headerRows: [0] };
+      const snapshot: ReportSheet = { name: `Backup ${date}`, rows: [['Collection', 'ID', 'Record JSON', 'Backup Time'], ...Object.entries({ farms, workers, attendance, payments, paymentRequests, notifications, notificationEvents }).flatMap(([collection, records]) => records.map((record) => [collection, record.id, JSON.stringify(record), indiaDateTimeDDMMYYYY(new Date())]))], widths: [18, 38, 100, 26], headerRows: [0] };
       const meta = await googleRequest(spreadsheetId, '?fields=sheets.properties', 'GET');
       const alreadyBackedUp = meta.sheets?.some((sheet: any) => sheet.properties.title === snapshot.name);
       await writeSheets(spreadsheetId, [...report.sheets, ...(alreadyBackedUp ? [] : [snapshot])]);
@@ -144,7 +144,7 @@ export async function syncGoogleSheets({ auditOnly = false, filter }: BackupOpti
     return { success: true, archived, workerChangesArchived, chatsArchived, url: `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit` };
   } catch (error) {
     await updateSettings({ last_error: (error as Error).message.slice(0, 2000) }).catch(() => {});
-    const date = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+    const date = indiaDateDDMMYYYY();
     await publishSystemNotification(`backup-failure:${date}`, 'Estate backup needs attention', 'A Google Sheets synchronization failed. Check the backup status on your dashboard.').catch(() => {});
     throw error;
   }

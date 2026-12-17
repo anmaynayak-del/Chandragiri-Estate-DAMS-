@@ -4,7 +4,8 @@ import { useCallback, useEffect, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { api } from '../lib/api';
-import { localDateString } from '../lib/dates';
+import { formatDateDDMMYYYY, localDateString } from '../lib/dates';
+import DateInput from './DateInput';
 import { downloadEstateReport } from '../lib/lazyExports';
 import { Farm } from '../types';
 
@@ -12,8 +13,8 @@ type Mode = 'date' | 'farm' | 'all';
 type Step = 'choose' | 'dates' | 'farms' | 'review';
 const primary = 'inline-flex items-center justify-center gap-2 rounded-full bg-[var(--primary)] px-5 py-3 text-sm font-bold text-white disabled:opacity-50';
 const secondary = 'inline-flex items-center justify-center gap-2 rounded-full border border-[var(--border)] px-5 py-3 text-sm font-bold disabled:opacity-50';
-const input = 'mt-2 block w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3 text-[var(--text-strong)]';
-const dateLabel = (date: string) => date ? new Date(`${date}T00:00:00`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : '';
+const input = 'block w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3 text-[var(--text-strong)]';
+const dateLabel = (date: string) => formatDateDDMMYYYY(date);
 
 export default function ExportDataWizard() {
   const { isAdmin } = useAuth();
@@ -100,8 +101,8 @@ export default function ExportDataWizard() {
         <label className="flex items-center gap-3"><input type="radio" name="export-date-scope" checked={dateScope === 'range'} onChange={() => setDateScope('range')} />Specific date range</label>
       </fieldset>}
       {dateScope === 'range' && <div className="grid gap-4 sm:grid-cols-2">
-        <label className="text-sm font-semibold">Start date<input aria-label="Export start date" type="date" className={input} value={start} onChange={(event) => setStart(event.target.value)} /></label>
-        <label className="text-sm font-semibold">End date<input aria-label="Export end date" type="date" className={input} value={end} onChange={(event) => setEnd(event.target.value)} /></label>
+        <label className="text-sm font-semibold">Start date<DateInput aria-label="Export start date" wrapperClassName="mt-2" className={input} value={start} onChange={(event) => setStart(event.target.value)} /></label>
+        <label className="text-sm font-semibold">End date<DateInput aria-label="Export end date" wrapperClassName="mt-2" className={input} value={end} onChange={(event) => setEnd(event.target.value)} /></label>
       </div>}
       {dateScope === 'range' && start && end && start > end && <p role="alert" className="text-sm text-red-700">End date must be on or after start date.</p>}
     </div>}

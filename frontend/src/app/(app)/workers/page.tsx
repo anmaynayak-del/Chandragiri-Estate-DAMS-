@@ -6,9 +6,10 @@ import { useToast } from '../../../context/ToastContext';
 import { api } from '../../../lib/api';
 import { Worker } from '../../../types';
 import Modal from '../../../components/Modal';
+import DateInput from '../../../components/DateInput';
 import { useAuth } from '../../../context/AuthContext';
 import { canAddWorkers } from '../../../lib/access';
-import { localDateString } from '../../../lib/dates';
+import { formatDateDDMMYYYY, localDateString } from '../../../lib/dates';
 import { rateAt, wageHistory, rateDescription } from '../../../lib/wages';
 
 export default function WorkersPage() {
@@ -396,9 +397,9 @@ export default function WorkersPage() {
 
           {editingWorker && <div className="rounded-xl border border-[#D9D9B8] p-4 space-y-2">
             <label htmlFor="wage-effective-date" className="block font-bold text-sm">New rate / work type effective from</label>
-            <input id="wage-effective-date" type="date" required disabled={submitting} value={effectiveFrom} onChange={(e) => setEffectiveFrom(e.target.value)} className="w-full border border-[#D9D9B8] rounded-xl px-4 py-2 bg-[#FFFDF2]" />
+            <DateInput id="wage-effective-date" required disabled={submitting} value={effectiveFrom} onChange={(e) => setEffectiveFrom(e.target.value)} className="w-full border border-[#D9D9B8] rounded-xl px-4 py-2 bg-[#FFFDF2]" />
             <p className="text-xs text-[#6B7057]">Work before this date keeps its earlier rate. Work on or after this date uses the new rate. Choose the first day of the month for a monthly increase.</p>
-            {wageHistory(editingWorker).length > 0 && <details className="text-sm"><summary className="cursor-pointer font-semibold">Wage history</summary>{wageHistory(editingWorker).filter((entry) => entry.effective_from !== '0001-01-01').map((entry, i) => <p key={i} className="mt-2">From {entry.effective_from}: {rateDescription(entry)}</p>)}</details>}
+            {wageHistory(editingWorker).length > 0 && <details className="text-sm"><summary className="cursor-pointer font-semibold">Wage history</summary>{wageHistory(editingWorker).filter((entry) => entry.effective_from !== '0001-01-01').map((entry, i) => <p key={i} className="mt-2">From {formatDateDDMMYYYY(entry.effective_from)}: {rateDescription(entry)}</p>)}</details>}
           </div>}
 
           <div className="flex items-center gap-3 p-3.5 bg-[#EFEFD8]/40 border border-[#D9D9B8] rounded-xl">

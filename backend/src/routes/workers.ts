@@ -3,7 +3,7 @@ import { db } from '../db/estate';
 import { requireAuth } from '../middleware/auth';
 import { auditedMutation } from '../services/auditService';
 import { currentRate, wageHistory, rateDescription, WorkerInputError } from '../services/wages';
-import { isDate } from '../services/dates';
+import { formatDateDDMMYYYY, normalizeDate } from '../services/dates';
 import { requireAdmin } from '../middleware/admin';
 import { requireCreationPermission } from '../middleware/permissions';
 import { requireEstateFinancialAccess, staffWorker } from '../services/farmAccess';
@@ -141,19 +141,20 @@ workersRouter.put('/:id', async (req: Request, res: Response): Promise<void> => 
       const changed = JSON.stringify(before) !== JSON.stringify(after);
       let history = current.wage_history ?? null;
       if (changed) {
-        if (!isDate(effective_from)) throw new WorkerInputError('Choose the date from which the new wage or work type applies');
+        const effectiveDate = normalizeDate(effective_from);
+        if (!effectiveDate) throw new WorkerInputError('Choose the date from which the new wage or work type applies');
         const entries = wageHistory(current);
-        if (entries.length && effective_from < entries[entries.length - 1].effective_from) throw new WorkerInputError('The effective date must follow the latest wage change');
+        if (entries.length && effectiveDate < entries[entries.length - 1].effective_from) throw new WorkerInputError('The effective date must follow the latest wage change');
         if (entries.length >= 500) throw new WorkerInputError('Worker wage history is full. Contact the administrator.');
         if (before.employment_type !== after.employment_type) {
           const recorded = await tx.attendanceRecord.findMany({ where: { worker_id: id } });
-          if (recorded.some((record) => record.date >= effective_from && record.status !== '0' && (record.status.startsWith('H:') !== (after.employment_type === 'hourly')))) throw new WorkerInputError('This worker already has attendance using the earlier basis. Choose an effective date after that work.');
+          if (recorded.some((record) => record.date >= effectiveDate && record.status !== '0' && (record.status.startsWith('H:') !== (after.employment_type === 'hourly')))) throw new WorkerInputError('This worker already has attendance using the earlier basis. Choose an effective date after that work.');
         }
         if (!entries.length) entries.push({ ...before, effective_from: '0001-01-01', recorded_at: now, changed_by: req.user!.username });
-        entries.push({ ...after, effective_from, recorded_at: now, changed_by: req.user!.username });
+        entries.push({ ...after, effective_from: effectiveDate, recorded_at: now, changed_by: req.user!.username });
         history = JSON.stringify(entries);
-        await tx.workerChange.create({ data: { worker_id: id, worker_name: current.name, kind: 'WAGE_CHANGE', effective_from, created_at: now, username: req.user!.username,
-          before: JSON.stringify(before), after: JSON.stringify(after), description: `${current.name}: ${rateDescription(before)} changed to ${rateDescription(after)}, effective ${effective_from}` } });
+        await tx.workerChange.create({ data: { worker_id: id, worker_name: current.name, kind: 'WAGE_CHANGE', effective_from: effectiveDate, created_at: now, username: req.user!.username,
+          before: JSON.stringify(before), after: JSON.stringify(after), description: `${current.name}: ${rateDescription(before)} changed to ${rateDescription(after)}, effective ${formatDateDDMMYYYY(effectiveDate)}` } });
       }
       const important = [
         restoring ? 'restored from archive' : '',

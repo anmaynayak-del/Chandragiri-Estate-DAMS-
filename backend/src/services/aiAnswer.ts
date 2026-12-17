@@ -1,4 +1,5 @@
 import type { estateContext } from './aiContext';
+import { formatDateDDMMYYYY } from './dates';
 import { rateDescription } from './wages';
 import { attendanceMetrics, countWords, listWords, type AttendanceMetric, type BalanceMetric, type PeriodMetric } from './aiMetrics';
 
@@ -21,7 +22,7 @@ const amountLabels = {
 const supplementalCounts = { attendance_records: 'Attendance records', days_worked: 'Worker-days' };
 const paymentLabels = { wage_payments: 'Wage payment', loan_advances: 'Advance loan', loan_settlements: 'Loan repayment' };
 const periodLabel = (range: Extract<Facts, { kind: 'period' }>['range']) =>
-  range ? range.start === range.end ? range.start : range.start + ' through ' + range.end : 'All retained dates';
+  range ? range.start === range.end ? formatDateDDMMYYYY(range.start) : formatDateDDMMYYYY(range.start) + ' through ' + formatDateDDMMYYYY(range.end) : 'All retained dates';
 
 function balanceLines(row: Balance) {
   return [
@@ -70,7 +71,7 @@ function periodAnswer(facts: Extract<Facts, { kind: 'period' }>) {
       }
       if (byStatus && !rows.length && attendance_details.length) lines.push('No entries matched the requested attendance status.');
       for (const row of rows.slice(0, 25)) {
-        lines.push([row.date, row.worker, row.farm, row.label].join(' · ') +
+        lines.push([formatDateDDMMYYYY(row.date), row.worker, row.farm, row.label].join(' · ') +
           (facts.intent !== 'attendance' ? ' · ' + inr(row.earned) : ''));
       }
       if (rows.length > 25) lines.push('Displayed the first 25 matching attendance entries. Totals cover the complete selected records.');
@@ -87,7 +88,7 @@ function periodAnswer(facts: Extract<Facts, { kind: 'period' }>) {
       let rows = payment_details;
       if (/\badvances?\b/i.test(detail) && !/\b(?:settlements?|repayments?|wages?)\b/i.test(detail)) rows = rows.filter(row => row.type === 'Advance loan');
       if (/\b(?:settlements?|repayments?)\b/i.test(detail) && !/\b(?:advances?|wages?)\b/i.test(detail)) rows = rows.filter(row => row.type === 'Loan repayment');
-      for (const row of rows.slice(0, 25)) lines.push([row.date, row.worker, row.type, inr(row.amount)].join(' · '));
+      for (const row of rows.slice(0, 25)) lines.push([formatDateDDMMYYYY(row.date), row.worker, row.type, inr(row.amount)].join(' · '));
       if (rows.length > 25) lines.push('Displayed the first 25 matching payment entries. Totals cover the complete selected records.');
     }
     lines.push(ledgerNote);
@@ -128,7 +129,7 @@ function requestedPeriodAnswer(facts: Extract<Facts, { kind: 'period' }>, metric
       (metrics.includes('unique_present_workers') || metrics.includes('multi_farm_workers') && row.across_farms) &&
         row.status !== 'absent' && row.status !== 'zero hours';
     const rows = attendance_details.filter(matchesStatus);
-    for (const row of rows.slice(0, 25)) lines.push([row.date, row.worker, row.farm, row.label].join(' · '));
+    for (const row of rows.slice(0, 25)) lines.push([formatDateDDMMYYYY(row.date), row.worker, row.farm, row.label].join(' · '));
     if (rows.length > 25) lines.push('Displayed the first 25 matching attendance entries. Totals cover the complete selected records.');
   }
   if (metrics.includes('earned') || metrics.includes('overtime_pay')) lines.push(calculationNote);
@@ -138,7 +139,7 @@ function requestedPeriodAnswer(facts: Extract<Facts, { kind: 'period' }>, metric
     const rows = payment_details.filter(row => types.includes(row.type));
     if (!rows.length) lines.push('No matching payment transactions were found.');
     if (/\b(history|transactions?|list|details?|show recorded)\b/i.test(detail)) {
-      for (const row of rows.slice(0, 25)) lines.push([row.date, row.worker, row.type, inr(row.amount)].join(' · '));
+      for (const row of rows.slice(0, 25)) lines.push([formatDateDDMMYYYY(row.date), row.worker, row.type, inr(row.amount)].join(' · '));
       if (rows.length > 25) lines.push('Displayed the first 25 matching payment entries. Totals cover the complete selected records.');
     }
     if (metrics.includes('wage_and_advance_outflow')) lines.push('Loan repayments are incoming.');
@@ -151,7 +152,7 @@ function requestedPeriodAnswer(facts: Extract<Facts, { kind: 'period' }>, metric
   }
   const current = Object.entries(facts.currentValues) as [BalanceMetric, number][];
   if (current.length) {
-    lines.push('Current balances · ' + facts.today + ' (Asia/Kolkata)' + subject + (subject ? '' : ' · Estate-wide, including archived workers'));
+    lines.push('Current balances · ' + formatDateDDMMYYYY(facts.today) + ' (Asia/Kolkata)' + subject + (subject ? '' : ' · Estate-wide, including archived workers'));
     for (const [metric, value] of current) lines.push('Current ' + balanceLabels[metric].toLowerCase() + ': ' + inr(value) + '.');
   }
   return lines.join('\n');
@@ -168,7 +169,7 @@ export function formatEstateAnswer(facts: Facts): string {
       const { directory, count, rows } = facts;
       const label = [directory?.status, directory?.workType, 'workers'].filter(Boolean).join(' ');
       const archived = !directory?.status && directory?.workType ? ', including archived records' : directory?.status === 'inactive' ? ', excluding archived records' : '';
-      return ['Current ' + label + archived + ' · ' + facts.today + ' (Asia/Kolkata): ' + count + '.',
+      return ['Current ' + label + archived + ' · ' + formatDateDDMMYYYY(facts.today) + ' (Asia/Kolkata): ' + count + '.',
         ...rows.map(row => row.name + (row.archived ? ' (archived)' : '')),
         ...directory?.list && rows.length < count ? ['Displayed the first ' + rows.length + ' of ' + count + ' matching workers.'] : []].join('\n');
     }
@@ -176,7 +177,7 @@ export function formatEstateAnswer(facts: Facts): string {
       const { financialList, count, rows, requested } = facts;
       const label = balanceLabels[financialList.metric];
       return [
-        'Current ' + label.toLowerCase() + ' · ' + facts.today + ' (Asia/Kolkata) · Estate-wide, including archived workers',
+        'Current ' + label.toLowerCase() + ' · ' + formatDateDDMMYYYY(facts.today) + ' (Asia/Kolkata) · Estate-wide, including archived workers',
         'Workers with ' + (financialList.match === 'zero' ? 'zero ' : 'positive ') + label.toLowerCase() + ': ' + count + '.',
         ...(financialList.order && !financialList.countOnly ? ['Showing ' + rows.length + ' with the ' + financialList.order + ' balances.'] : []),
         ...rows.map(row => row.worker + (row.archived ? ' (archived)' : '') + ' · ' + inr(row.amount)),
@@ -187,18 +188,18 @@ export function formatEstateAnswer(facts: Facts): string {
       return ['Permitted farms' + (facts.complete ? '' : ' (first 25 only)'), ...facts.rows.map(row => row.name + (row.archived ? ' (archived)' : '') +
         (row.location ? ' · ' + row.location : '')), ...facts.rows.length ? [] : ['No matching farms.']].join('\n');
     case 'rates':
-      return ['Effective on ' + facts.date + ' (Asia/Kolkata)' + (facts.complete ? '' : ' · first 25 workers only'),
+      return ['Effective on ' + formatDateDDMMYYYY(facts.date) + ' (Asia/Kolkata)' + (facts.complete ? '' : ' · first 25 workers only'),
         ...facts.workers.map(row => row.name + (row.archived ? ' (archived)' : row.active ? '' : ' (inactive)') + ' · ' + rateDescription(row)),
         ...facts.workers.length ? [] : ['No matching workers.']].join('\n');
     case 'rate-history':
-      return [facts.name + (facts.archived ? ' (archived)' : ''), 'Effective on ' + facts.asOf + ': ' + rateDescription(facts.current),
-        ...facts.entries.map(row => (row.effective_from === '0001-01-01' ? 'Recorded baseline' : 'Effective ' + row.effective_from) + ' · ' + rateDescription(row)),
+      return [facts.name + (facts.archived ? ' (archived)' : ''), 'Effective on ' + formatDateDDMMYYYY(facts.asOf) + ': ' + rateDescription(facts.current),
+        ...facts.entries.map(row => (row.effective_from === '0001-01-01' ? 'Recorded baseline' : 'Effective ' + formatDateDDMMYYYY(row.effective_from)) + ' · ' + rateDescription(row)),
         ...facts.entries.length ? [] : ['No saved rate changes for this selection.'],
         ...facts.complete ? [] : ['Displayed the first 25 saved rate entries.'], calculationNote].join('\n');
     case 'loan':
-      return facts.worker + ' · ' + facts.today + ' (Asia/Kolkata)\nCurrent loan balance: ' + inr(facts.loan_balance) + '.\n' + ledgerNote;
+      return facts.worker + ' · ' + formatDateDDMMYYYY(facts.today) + ' (Asia/Kolkata)\nCurrent loan balance: ' + inr(facts.loan_balance) + '.\n' + ledgerNote;
     case 'pending':
-      return ['Current balances · ' + facts.today + ' (Asia/Kolkata)',
+      return ['Current balances · ' + formatDateDDMMYYYY(facts.today) + ' (Asia/Kolkata)',
         ...facts.estateWide ? ['Estate total, including archived workers: ' + inr(facts.totals.pending_wages) + ' outstanding across ' +
           facts.totals.workers_with_pending_wages + ' workers. Recorded earnings: ' + inr(facts.totals.earned) +
           '. Current paid-wage balances: ' + inr(facts.totals.paid) + '. Pending worker-days: ' + facts.totals.pending_days +

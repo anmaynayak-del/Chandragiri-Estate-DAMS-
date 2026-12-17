@@ -3,8 +3,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { LoaderCircle } from 'lucide-react';
 import Modal from './Modal';
+import DateInput from './DateInput';
 import { api } from '../lib/api';
-import { localDateString } from '../lib/dates';
+import { formatDateDDMMYYYY, localDateString } from '../lib/dates';
 import { attendanceStatusLabel, rateAt } from '../lib/wages';
 import type { AiAttendancePreview, Farm, Worker } from '../types';
 
@@ -116,13 +117,13 @@ export default function AiAttendanceEditor({ isOpen, onClose, onSaved, getConver
     <div className="space-y-4 text-[var(--text-body)]">
       {error && <div role="alert" className="rounded-xl border border-amber-300 bg-[var(--surface-hover)] p-3 text-sm"><p>{error}</p>{needsReload && <button type="button" disabled={saving || reviewing} onClick={reload} className="mt-2 font-semibold underline">Reload attendance</button>}</div>}
       {preview ? <>
-        <div className="rounded-xl bg-[var(--surface-hover)] p-4"><p className="font-semibold">{preview.data.farmName}</p><p className="mt-1 text-sm">{preview.data.date} · {preview.data.entries.length} {preview.data.entries.length === 1 ? 'worker' : 'workers'}</p></div>
+        <div className="rounded-xl bg-[var(--surface-hover)] p-4"><p className="font-semibold">{preview.data.farmName}</p><p className="mt-1 text-sm">{formatDateDDMMYYYY(preview.data.date)} · {preview.data.entries.length} {preview.data.entries.length === 1 ? 'worker' : 'workers'}</p></div>
         <p className="text-sm text-[var(--text-muted)]">Review the previous and new attendance. Nothing is saved until you choose Yes.</p>
         <div className="overflow-x-auto rounded-xl border border-[var(--border)]"><table className="w-full text-left text-sm"><thead className="bg-[var(--surface-hover)]"><tr><th className="p-3">Worker</th><th className="p-3">Previous</th><th className="p-3">New attendance</th></tr></thead><tbody>{preview.data.entries.map((entry) => <tr key={entry.workerId} className="border-t border-[var(--border)]"><th className="p-3 font-medium">{entry.workerName}</th><td className="p-3 text-[var(--text-muted)]">{attendanceStatusLabel(entry.before)}</td><td className="p-3 font-semibold">{entry.after === null ? 'Remove record' : attendanceStatusLabel(entry.after)}</td></tr>)}</tbody></table></div>
         <p className="text-xs text-[var(--text-muted)]">Saved changes are labelled “Changes done in AI” in the audit history and exports.</p>
         <div className="flex flex-wrap justify-end gap-2 border-t border-[var(--border)] pt-4"><button type="button" disabled={saving} onClick={() => { setPreview(null); if (!needsReload) setError(''); }} className="rounded-full border border-[var(--border)] px-4 py-2.5 text-sm">Back to edit</button><button type="button" disabled={saving || needsReload} onClick={() => void save()} className={primary}>{saving ? 'Saving attendance...' : 'Yes, update attendance'}</button></div>
       </> : setupLoading ? <p role="status" className="flex items-center gap-2 py-6 text-sm"><LoaderCircle aria-hidden="true" className="h-4 w-4 animate-spin" />Loading farms and workers...</p> : setupError ? <div role="alert" className="space-y-3 text-sm"><p>{setupError}</p><button type="button" onClick={() => setSetupRetry((value) => value + 1)} className="font-semibold underline">Retry loading farms</button></div> : <>
-        <div className="grid gap-3 sm:grid-cols-2"><label className="text-sm font-medium">Attendance date<input aria-label="AI attendance date" type="date" value={date} disabled={reviewing} onChange={(event) => changeContext(event.target.value, 'date')} className={`${field} mt-1.5`} /></label><label className="text-sm font-medium">Farm<select aria-label="AI attendance farm" value={farmId} disabled={reviewing} onChange={(event) => changeContext(event.target.value, 'farm')} className={`${field} mt-1.5`}><option value="">Select a farm</option>{farms.map((farm) => <option key={farm.id} value={farm.id}>{farm.name}</option>)}</select></label></div>
+        <div className="grid gap-3 sm:grid-cols-2"><label className="text-sm font-medium">Attendance date<DateInput aria-label="AI attendance date" value={date} disabled={reviewing} onChange={(event) => changeContext(event.target.value, 'date')} wrapperClassName="mt-1.5" className={field} /></label><label className="text-sm font-medium">Farm<select aria-label="AI attendance farm" value={farmId} disabled={reviewing} onChange={(event) => changeContext(event.target.value, 'farm')} className={`${field} mt-1.5`}><option value="">Select a farm</option>{farms.map((farm) => <option key={farm.id} value={farm.id}>{farm.name}</option>)}</select></label></div>
         {!farms.length && <p className="text-sm text-[var(--text-muted)]">No farms are available for attendance. Ask an administrator to check your farm access.</p>}
         {farmId && date && (recordLoading ? <p role="status" className="py-4 text-sm">Loading current attendance...</p> : recordError ? <div role="alert" className="space-y-2 text-sm"><p>{recordError}</p><button type="button" onClick={reload} className="font-semibold underline">Retry loading attendance</button></div> : <>
           <p className="text-sm text-[var(--text-muted)]">Choose attendance for the workers you want to update. Everyone else stays unchanged.</p>

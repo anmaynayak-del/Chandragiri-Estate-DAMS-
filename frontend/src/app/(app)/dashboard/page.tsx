@@ -7,9 +7,10 @@ import { useToast } from '../../../context/ToastContext';
 import { api } from '../../../lib/api';
 import { Farm, Worker, AuditLog, AttendanceRecord } from '../../../types';
 import Modal from '../../../components/Modal';
+import DateInput from '../../../components/DateInput';
 import { downloadWorkbook } from '../../../lib/lazyExports';
 import { useRefreshOnFocus } from '../../../lib/useRefreshOnFocus';
-import { localDateString } from '../../../lib/dates';
+import { formatDateDDMMYYYY, formatDateTimeDDMMYYYY, localDateString } from '../../../lib/dates';
 import ExportDataWizard from '../../../components/ExportDataWizard';
 import { workerAttendanceTotals } from '../../../lib/attendanceTotals';
 import { canViewPayments } from '../../../lib/access';
@@ -102,7 +103,7 @@ export default function DashboardPage() {
         Name: f.name,
         Location: f.location || 'N/A',
       }));
-      const dateStr = localDateString();
+      const dateStr = formatDateDDMMYYYY(localDateString());
       await downloadWorkbook(`Chandragiri_Data_Export_${dateStr}.xlsx`, { Workers: workersData, Farms: farmsData });
 
       const now = Date.now();
@@ -136,7 +137,7 @@ export default function DashboardPage() {
     }
     try {
       const res = await api.deletePaymentsRange(startDate, endDate);
-      showToast(`Payment records between ${startDate} and ${endDate} deleted (${res.count} records)`);
+      showToast(`Payment records between ${formatDateDDMMYYYY(startDate)} and ${formatDateDDMMYYYY(endDate)} deleted (${res.count} records)`);
       setIsDeleteRangeModalOpen(false);
       setStartDate('');
       setEndDate('');
@@ -241,7 +242,7 @@ export default function DashboardPage() {
             <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 mb-6">
               <p className="font-bold text-sm text-emerald-900">Estate List Up to Date</p>
               <p className="text-xs text-emerald-700 mt-0.5">
-                Last export saved {daysSinceBackup === 0 ? 'today' : `${daysSinceBackup} day${daysSinceBackup > 1 ? 's' : ''} ago`} ({new Date(lastBackupTime!).toLocaleDateString()}).
+                Last export saved {daysSinceBackup === 0 ? 'today' : `${daysSinceBackup} day${daysSinceBackup > 1 ? 's' : ''} ago`} ({formatDateDDMMYYYY(lastBackupTime!)}).
               </p>
             </div>
           );
@@ -319,7 +320,7 @@ export default function DashboardPage() {
                         <span className="text-[#3E452B]">{log.action_description}</span>
                       </div>
                       <span className="text-[10px] text-[#888] shrink-0 ml-2">
-                        {new Date(log.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                        {formatDateTimeDDMMYYYY(log.created_at)}
                       </span>
                     </div>
                   ))
@@ -347,8 +348,8 @@ export default function DashboardPage() {
               <label className="block text-xs font-bold text-[#6B7057] uppercase mb-1">
                 Start Date
               </label>
-              <input
-                type="date"
+              <DateInput
+                aria-label="Payment delete start date"
                 value={startDate}
                 onChange={(e) => setStartDate(e.target.value)}
                 required
@@ -359,8 +360,8 @@ export default function DashboardPage() {
               <label className="block text-xs font-bold text-[#6B7057] uppercase mb-1">
                 End Date
               </label>
-              <input
-                type="date"
+              <DateInput
+                aria-label="Payment delete end date"
                 value={endDate}
                 onChange={(e) => setEndDate(e.target.value)}
                 required

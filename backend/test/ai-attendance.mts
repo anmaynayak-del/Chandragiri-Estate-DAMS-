@@ -100,8 +100,8 @@ try {
   const fresh = await draft({ asha: '0.5' }, await versions()); assert.equal(fresh.status, 200);
   const concurrent = await Promise.all([confirm(fresh.data.pendingToken), confirm(fresh.data.pendingToken)]);
   assert.deepEqual(concurrent.map((result) => result.status).sort(), [200, 409]); assert.equal(await auditCount(), 2);
-  const textDraft = await call('/ai', 'POST', { prompt: 'Asha full day, North Farm, 2026-11-30' }, staff);
-  assert.equal(textDraft.data.mode, 'confirm'); assert.equal((await confirm(textDraft.data.pendingToken)).status, 200);
+  const textDraft = await call('/ai', 'POST', { prompt: 'Asha full day, North Farm, 30-11-2026' }, staff);
+  assert.equal(textDraft.data.mode, 'confirm'); assert.match(textDraft.data.reply, /30-11-2026/); assert.equal((await confirm(textDraft.data.pendingToken)).status, 200);
   const report = await estateReport({ start: date, end: date, farms: ['farm'], excludePayments: true });
   const trail = report.sheets.find((sheet) => sheet.name === 'Attendance Changes')!;
   assert(trail); assert(trail.rows.slice(1).every((row) => row[5] === 'AI' && row[6] === 'staff' && String(row[8]).startsWith('Changes done in AI:')));

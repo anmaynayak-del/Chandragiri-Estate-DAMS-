@@ -3,7 +3,7 @@ import { db } from '../db/estate';
 import { requireAuth } from '../middleware/auth';
 import { requireAdmin } from '../middleware/admin';
 import { auditedMutation } from '../services/auditService';
-import { isDate } from '../services/dates';
+import { formatDateDDMMYYYY, normalizeDate } from '../services/dates';
 import { hasEstateFinancialAccess, requireEstateFinancialAccess } from '../services/farmAccess';
 import { createHash } from 'node:crypto';
 import { indiaToday, money } from '../services/wages';
@@ -24,8 +24,8 @@ paymentsRouter.get('/', requireEstateFinancialAccess, async (req: Request, res: 
 
     if (start_date || end_date) {
       where.date = {};
-      if (start_date) where.date.gte = String(start_date);
-      if (end_date) where.date.lte = String(end_date);
+      if (start_date) where.date.gte = normalizeDate(start_date) || String(start_date);
+      if (end_date) where.date.lte = normalizeDate(end_date) || String(end_date);
     }
 
     const payments = await db.payment.findMany({ where, orderBy: { created_at: 'desc' } });
@@ -63,8 +63,8 @@ paymentsRouter.post('/', async (req: Request, res: Response): Promise<void> => {
       return;
     }
     const payAmount = Number(amount);
-    const payDate = date ?? indiaToday();
-    if (!isDate(payDate)) {
+    const payDate = date !== undefined ? normalizeDate(date) : indiaToday();
+    if (!payDate) {
       res.status(400).json({ error: 'A valid payment date is required' });
       return;
     }
@@ -174,13 +174,15 @@ paymentsRouter.delete('/', requireAdmin, async (req: Request, res: Response): Pr
       res.status(400).json({ error: 'start_date and end_date are required' });
       return;
     }
-    if (!isDate(start_date) || !isDate(end_date) || start_date > end_date) {
+    const start = normalizeDate(start_date);
+    const end = normalizeDate(end_date);
+    if (!start || !end || start > end) {
       res.status(400).json({ error: 'A valid date range is required' });
       return;
     }
 
     const count = await auditedMutation(async (tx) => {
-      const where = { date: { gte: String(start_date), lte: String(end_date) } };
+      const where = { date: { gte: start, lte: end } };
       const deletedPayments = await tx.payment.findMany({ where });
       const affectedWorkers = new Set(deletedPayments.map((payment) => payment.worker_id));
       const result = await tx.payment.remove(deletedPayments);
@@ -203,10 +205,10 @@ paymentsRouter.delete('/', requireAdmin, async (req: Request, res: Response): Pr
       return result;
     }, (count) => ({
       action_type: 'PAYMENTS_DELETE_RANGE',
-      action_description: `Admin deleted payments between ${start_date} and ${end_date} (${count.count} records)`,
+      action_description: `Admin deleted payments between ${formatDateDDMMYYYY(start)} and ${formatDateDDMMYYYY(end)} (${count.count} records)`,
       username: req.user!.username,
       user_id: req.user!.id,
-      details: { start_date, end_date, deleted_count: count.count },
+      details: { start_date: start, end_date: end, deleted_count: count.count },
       req,
     }));
 

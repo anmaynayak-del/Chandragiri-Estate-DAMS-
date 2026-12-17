@@ -65,6 +65,7 @@ const zeros = ['Isha Bell · INR 0', 'Uma Shah · INR 0'];
 const feb = { start: '2024-02-01', end: '2024-02-29' };
 const end = { start: '2024-02-29', end: '2024-02-29' };
 const today = { start: clock, end: clock };
+const toDDMMYYYY = (iso: string) => iso.replace(/^(\d{4})-(\d{2})-(\d{2})$/, '$3-$2-$1');
 const money = (label: string, value: number) => label + ': INR ' + new Intl.NumberFormat('en-IN').format(value) + '.';
 const figureLines = (reply: string) => reply.split('\n').filter(line =>
   /^(?:Recorded (?:earnings|overtime pay|wage payments|loan advances|loan repayments|wage and advance disbursements|absent entries)|Current (?:outstanding wages|loan balance)|Attendance records|Worker-days|Full-day entries|Half-day entries|Work hours|Positive hourly entries|Zero-hour entries|Overtime records|Distinct workers with (?:any record|recorded absence)|Distinct present workers|Present across multiple farms)[^·]*: /.test(line));
@@ -78,7 +79,7 @@ async function listCases(prompts: string[], expected: string[], count: number, s
     assert.equal(selection.financialList?.order, rank);
     assert.deepEqual(reply.split('\n').filter(line => / · INR /.test(line)), expected);
     assert.deepEqual(figureLines(reply), []);
-    assert.match(reply, /2024-03-01.*Estate-wide/);
+    assert.match(reply, /01-03-2024.*Estate-wide/);
     assert(!selection.worker && !selection.farm);
   });
 }
@@ -93,12 +94,12 @@ async function periodCases(category: string, prompts: string[], scope: { worker?
     assert.deepEqual(selection.range, scope.range);
     assert.equal(facts.complete, true);
     assert.deepEqual(figureLines(reply), expected);
-    if (scope.range) assert(reply.startsWith(scope.range.start + (scope.range.start === scope.range.end ? ' (' : ' through ' + scope.range.end + ' (')));
+    if (scope.range) assert(reply.startsWith(toDDMMYYYY(scope.range.start) + (scope.range.start === scope.range.end ? ' (' : ' through ' + toDDMMYYYY(scope.range.end) + ' (')));
     if (scope.worker) assert(reply.includes(' · ' + scope.worker));
     if (scope.farm) assert(reply.includes(' · ' + scope.farm));
     if (options.historical) assert.match(reply, /cannot be established from retained transactions/);
     else assert.doesNotMatch(reply, /cannot be established from retained transactions/);
-    if (options.lines) assert.deepEqual(reply.split('\n').filter(line => /^\d{4}-\d{2}-\d{2} · /.test(line)), options.lines);
+    if (options.lines) assert.deepEqual(reply.split('\n').filter(line => /^\d{2}-\d{2}-\d{4} · /.test(line)), options.lines);
     if (options.forbidden) assert.doesNotMatch(reply, options.forbidden);
   });
 }
@@ -229,7 +230,7 @@ try {
     [['Show overtime pay at farm "Pine Ridge" yesterday', 'Overtime earnings at Pine Ridge yesterday'], { farm: 'Pine Ridge', range: end }, [money('Recorded overtime pay', 50)]],
   ] as const) await periodCases('Specific attendance', [...prompts], scope, [...expected]);
   await periodCases('Specific attendance', ['Who worked across multiple farms yesterday?'], { range: end }, ['Present across multiple farms: 1.'],
-    { lines: ['2024-02-29 · Mira Patel · Oak Orchard · Half Day', '2024-02-29 · Mira Patel · Pine Ridge · Full Day'], forbidden: /Jaya Rai|Dev Private|Hidden Estate/ });
+    { lines: ['29-02-2024 · Mira Patel · Oak Orchard · Half Day', '29-02-2024 · Mira Patel · Pine Ridge · Full Day'], forbidden: /Jaya Rai|Dev Private|Hidden Estate/ });
   await periodCases('Authorization', ['How many workers were present yesterday?', 'Count present workers yesterday'], { range: end },
     ['Distinct present workers: 2.'], { actor: scoped, forbidden: /Pine Ridge|Hidden Estate|Dev Private/ });
   await periodCases('Authorization', ['How many workers worked across multiple farms yesterday?'], { range: end },

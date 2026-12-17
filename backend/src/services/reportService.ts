@@ -1,5 +1,5 @@
 import { db } from '../db/estate';
-import { isDate } from './dates';
+import { formatDateDDMMYYYY, indiaDateDDMMYYYY, indiaDateTimeDDMMYYYY, isDate } from './dates';
 import { attendanceValue, rateAt, attendanceStatusLabel } from './wages';
 import { readAttendance } from './attendanceReads';
 
@@ -120,15 +120,15 @@ export async function estateReport(filter: ReportFilter = {}): Promise<EstateRep
     (change.kind !== 'AI_ATTENDANCE_CHANGE' || String(change.effective_from) >= start) &&
     (!filter.farms?.length || (change.farm_id ? farmIds.has(String(change.farm_id)) : selectedWorkers.has(String(change.worker_id)))) &&
     (!change.farm_id || farmIds.has(String(change.farm_id))));
-  const notices = relevantChanges.map((change) => `${indiaDate.format(new Date(Number(change.created_at)))} | ${change.description} | By ${change.username}`);
+  const notices = relevantChanges.map((change) => `${indiaDateDDMMYYYY(Number(change.created_at))} | ${change.description} | By ${change.username}`);
   for (const sheet of sheets.filter((sheet) => sheet.name.startsWith('MW-'))) sheet.notices = notices;
   const reportPayments = payments.filter((payment) => payment.date >= start && payment.date <= end && (!filter.farms?.length || selectedWorkers.has(payment.worker_id)));
-  if (!filter.excludePayments) sheets.push({ name: 'Payments', rows: [['Date', 'Worker', 'Type', 'Amount', 'Notes'], ...reportPayments.map((payment) => [payment.date, workers.find((worker) => worker.id === payment.worker_id)?.name || payment.worker_id, payment.type, payment.amount, payment.notes || ''])], widths: [15, 22, 18, 15, 50], headerRows: [0], notices });
+  if (!filter.excludePayments) sheets.push({ name: 'Payments', rows: [['Date', 'Worker', 'Type', 'Amount', 'Notes'], ...reportPayments.map((payment) => [formatDateDDMMYYYY(payment.date), workers.find((worker) => worker.id === payment.worker_id)?.name || payment.worker_id, payment.type, payment.amount, payment.notes || ''])], widths: [15, 22, 18, 15, 50], headerRows: [0], notices });
   if (records.some((record) => record.status.startsWith('H:')) || relevantChanges.length) {
     sheets.push({ name: 'Work Details', rows: [['Date', 'Farm', 'Worker', 'Work Type', 'Basis', 'Days', 'Hours', 'Rate (INR)', 'Overtime (INR)', 'Earned (INR)'], ...records.map((record) => {
       const worker = workers.find((item) => item.id === record.worker_id);
       const value = attendanceValue(worker || {}, record);
-      return [record.date, farms.find((farm) => farm.id === record.farm_id)?.name || record.farm_id, worker?.name || record.worker_id, value.rate.role, record.status.startsWith('H:') ? 'Hourly' : 'Daily', value.days, value.hours, record.status.startsWith('H:') ? value.rate.hourly_rate : value.rate.daily_wage, value.overtime, value.base + value.overtime];
+      return [formatDateDDMMYYYY(record.date), farms.find((farm) => farm.id === record.farm_id)?.name || record.farm_id, worker?.name || record.worker_id, value.rate.role, record.status.startsWith('H:') ? 'Hourly' : 'Daily', value.days, value.hours, record.status.startsWith('H:') ? value.rate.hourly_rate : value.rate.daily_wage, value.overtime, value.base + value.overtime];
     })], headerRows: [0], widths: [15, 20, 22, 20, 12, 10, 10, 16, 18, 18] });
   }
   if (filter.audit) {
@@ -138,11 +138,11 @@ export async function estateReport(filter: ReportFilter = {}): Promise<EstateRep
       try { farmId = log.details ? JSON.parse(log.details).farm_id : undefined; } catch {}
       return log.created_at >= lower && log.created_at < upper && (!filter.farms?.length || !farmId || farmIds.has(farmId));
     });
-    sheets.push({ name: 'Audit Logs', rows: [['ID', 'Timestamp', 'User', 'Action', 'Description', 'Details'], ...selected.map((log) => [log.id, new Date(log.created_at).toISOString(), log.username, log.action_type, log.action_description, log.details || ''])], widths: [36, 25, 20, 25, 60, 80], headerRows: [0] });
+    sheets.push({ name: 'Audit Logs', rows: [['ID', 'Timestamp', 'User', 'Action', 'Description', 'Details'], ...selected.map((log) => [log.id, indiaDateTimeDDMMYYYY(log.created_at), log.username, log.action_type, log.action_description, log.details || ''])], widths: [36, 25, 20, 25, 60, 80], headerRows: [0] });
   }
   const aiChanges = relevantChanges.filter((change) => change.kind === 'AI_ATTENDANCE_CHANGE');
   if (aiChanges.length) sheets.push({ name: 'Attendance Changes', rows: [['Work Date', 'Farm', 'Worker', 'Previous Attendance', 'Updated Attendance', 'Source', 'Changed By', 'Recorded At', 'Description'],
-    ...aiChanges.map((change) => [String(change.effective_from), farms.find((farm) => farm.id === change.farm_id)?.name || String(change.farm_id), String(change.worker_name), attendanceStatusLabel(String(change.before)), attendanceStatusLabel(String(change.after)), 'AI', String(change.username), new Date(Number(change.created_at)).toISOString(), String(change.description)]),
+    ...aiChanges.map((change) => [formatDateDDMMYYYY(String(change.effective_from)), farms.find((farm) => farm.id === change.farm_id)?.name || String(change.farm_id), String(change.worker_name), attendanceStatusLabel(String(change.before)), attendanceStatusLabel(String(change.after)), 'AI', String(change.username), indiaDateTimeDDMMYYYY(Number(change.created_at)), String(change.description)]),
   ], widths: [16, 22, 24, 22, 22, 12, 22, 26, 85], headerRows: [0] });
   return { start, end, sheets };
 }

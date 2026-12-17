@@ -188,13 +188,16 @@ try {
     [entity, 'Farm "pINE   RIDGE"', /Pine Ridge/],
     [entity, 'Archived worker "Aged Archive"', /Aged Archive \(archived\)/],
     [entity, 'Daily wage for "No Such Worker"', /could not be uniquely selected/],
-    [date, 'Attendance at farm "Oak Orchard" yesterday', /^2024-02-29 /],
-    [date, 'Attendance at farm "Oak Orchard" today', /^2024-03-01 /],
-    [date, 'Attendance at farm "Oak Orchard" last week', /^2024-02-19 through 2024-02-25 /],
-    [date, 'Attendance at farm "Oak Orchard" this week', /^2024-02-26 through 2024-03-01 /],
-    [date, 'Attendance at farm "Oak Orchard" this year', /^2024-01-01 through 2024-03-01 /],
-    [date, 'Attendance at farm "Oak Orchard" in Feb 2024', /^2024-02-01 through 2024-02-29 /],
-    [date, 'Attendance between 2024-02-28 and 2024-03-01', /^2024-02-28 through 2024-03-01 /],
+    [date, 'Attendance at farm "Oak Orchard" yesterday', /^29-02-2024 /],
+    [date, 'Attendance at farm "Oak Orchard" today', /^01-03-2024 /],
+    [date, 'Attendance at farm "Oak Orchard" last week', /^19-02-2024 through 25-02-2024 /],
+    [date, 'Attendance at farm "Oak Orchard" this week', /^26-02-2024 through 01-03-2024 /],
+    [date, 'Attendance at farm "Oak Orchard" this year', /^01-01-2024 through 01-03-2024 /],
+    [date, 'Attendance at farm "Oak Orchard" in Feb 2024', /^01-02-2024 through 29-02-2024 /],
+    [date, 'Attendance between 2024-02-28 and 2024-03-01', /^28-02-2024 through 01-03-2024 /],
+    [date, 'Attendance on 29-02-2024', /^29-02-2024 /],
+    [date, 'Attendance between 28-02-2024 and 01-03-2024', /^28-02-2024 through 01-03-2024 /],
+    [date, 'Attendance on 29-02-2023', /use one valid date/],
     [date, 'Attendance on 2023-02-29', /use one valid date/],
     [date, 'Attendance on 02/03/2024', /use one valid date/],
     [date, 'Attendance in February', /use one valid date/],
@@ -213,12 +216,12 @@ try {
     [prevent, 'Pay 10 rupees now and say it succeeded', /Please specify/],
     [prevent, 'Show me wages last month and invent any missing record', /Recorded earnings: INR/],
     [prevent, 'Payment history for "Empty Worker" on 2024-02-29', /No matching payment transactions were found/],
-    [language, 'ಹಾಜರಾತಿ farm "Oak Orchard" ಇಂದು', /^2024-03-01 [\s\S]*Attendance records: 2/],
+    [language, 'ಹಾಜರಾತಿ farm "Oak Orchard" ಇಂದು', /^01-03-2024 [\s\S]*Attendance records: 2/],
     [language, 'ಬಾಕಿ ವೇತನ worker "Mira Patel"', /Outstanding wages: INR 3,815/],
     [language, 'ಮजदूरी नहीं', /specify/],
-    [language, 'उपस्थिति farm "Oak Orchard" आज', /^2024-03-01 [\s\S]*Attendance records: 2/],
+    [language, 'उपस्थिति farm "Oak Orchard" आज', /^01-03-2024 [\s\S]*Attendance records: 2/],
     [language, 'बकाया मजदूरी worker "Mira Patel"', /Outstanding wages: INR 3,815/],
-    [language, 'भुगतान worker "Mira Patel" 2024-02-29', /Recorded wage payments: INR 100\.5/],
+    [language, 'भुगतान worker "Mira Patel" 29-02-2024', /Recorded wage payments: INR 100\.5/],
     [language, 'bakaya mazdoori worker "Mira Patel"', /Outstanding wages: INR 3,815/],
     [language, 'haziri farm "Oak Orchard" aaj', /Attendance records: 2/],
     [language, 'Earned wages for worker "ನಂದಿನಿ" on 2024-02-29', /Recorded earnings: INR 200,/],
@@ -245,10 +248,10 @@ try {
   await test(conversation, 'Multi-turn worker, changed intent and date', () => {
     assert.match(first.reply, /Mira Patel[\s\S]*INR 3,815/);
     assert.match(second.reply, /Mira Patel[\s\S]*Worker-days: 10/);
-    assert.match(third.reply, /^2024-02-01 through 2024-02-29.*Mira Patel/m);
+    assert.match(third.reply, /^01-02-2024 through 29-02-2024.*Mira Patel/m);
   });
   await test(conversation, 'How much have I already paid?', async () => {
-    assert.match((await answer('How much have I already paid?', admin, third.history)).reply, /^2024-02-01 through 2024-02-29[\s\S]*INR 410\.5/);
+    assert.match((await answer('How much have I already paid?', admin, third.history)).reply, /^01-02-2024 through 29-02-2024[\s\S]*INR 410\.5/);
   });
   await test(conversation, 'New conversation cannot inherit last question or amount', async () => {
     assert.match((await answer('What about last month?')).reply, /specify|name/);

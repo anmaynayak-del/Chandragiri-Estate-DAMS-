@@ -21,8 +21,8 @@ const records = [
 ];
 const widths = [320, 360, 375, 390, 414, 430, 768, 1024, 1152, 1280, 1366, 1440, 1920];
 const aiPrompts = new Map([
-  ['Who has the highest pending wages?', 'Current outstanding wages · 2024-03-01 (Asia/Kolkata)\nMira Patel · INR 520'],
-  ['How much did Mira Patel earn and how much was she paid last month?', '2024-02-01 through 2024-02-29 (Asia/Kolkata) · Mira Patel\nRecorded earnings: INR 770.\nRecorded wage payments: INR 200.'],
+  ['Who has the highest pending wages?', 'Current outstanding wages · 01-03-2024 (Asia/Kolkata)\nMira Patel · INR 520'],
+  ['How much did Mira Patel earn and how much was she paid last month?', '01-02-2024 through 29-02-2024 (Asia/Kolkata) · Mira Patel\nRecorded earnings: INR 770.\nRecorded wage payments: INR 200.'],
   ['Show attendance for worker "Mira Patel" and Nila Rao yesterday.', 'Please ask for one worker or farm at a time, or ask for a combined total across permitted records.'],
 ]);
 const server = http.createServer(async (req, res) => {

@@ -4,6 +4,7 @@ import { estateReport } from '../services/reportService';
 import { assignedFarmIds } from '../services/farmAccess';
 import { chatExport } from '../services/chatHistory';
 import { masterExport } from '../services/masterExport';
+import { normalizeDate } from '../services/dates';
 
 export const reportsRouter = Router();
 reportsRouter.use(requireAuth);
@@ -21,7 +22,10 @@ reportsRouter.get('/', async (req, res) => {
       if (!allowed.length || farms?.some((id) => !allowed.includes(id))) { res.status(403).json({ error: 'Exports are limited to your assigned farms' }); return; }
       farms = farms?.length ? farms : allowed;
     }
-    const start = typeof req.query.start === 'string' ? req.query.start : undefined, end = typeof req.query.end === 'string' ? req.query.end : undefined;
+    const rawStart = typeof req.query.start === 'string' ? req.query.start : undefined;
+    const rawEnd = typeof req.query.end === 'string' ? req.query.end : undefined;
+    const start = rawStart ? (normalizeDate(rawStart) ?? rawStart) : undefined;
+    const end = rawEnd ? (normalizeDate(rawEnd) ?? rawEnd) : undefined;
     const report = await estateReport({ start, end, farms, audit, excludePayments: allowed !== undefined });
     // Staff estate reports do not depend on chat archives or Google Sheets.
     // Administrator chat dates remain independent of attendance dates.

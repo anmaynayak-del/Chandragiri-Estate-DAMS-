@@ -3,7 +3,7 @@ import { db, attendanceVersion, AttendanceChangedError } from '../db/estate';
 import { requireAuth } from '../middleware/auth';
 import { requireAdmin } from '../middleware/admin';
 import { auditedMutation } from '../services/auditService';
-import { isDate } from '../services/dates';
+import { formatDateDDMMYYYY, normalizeDate } from '../services/dates';
 import { canUseFarm, canReadFarm, assignedFarmIds } from '../services/farmAccess';
 import { validHoursStatus, hoursFromStatus, WorkerInputError } from '../services/wages';
 
@@ -17,7 +17,7 @@ attendanceRouter.get('/', async (req: Request, res: Response): Promise<void> => 
     const { date, farm_id, month } = req.query;
 
     const where: any = {};
-    if (date) where.date = String(date);
+    if (date) where.date = normalizeDate(date) || String(date);
     if (farm_id) where.farm_id = String(farm_id);
     if (month) where.date = { startsWith: String(month) };
 
@@ -53,11 +53,12 @@ attendanceRouter.get('/', async (req: Request, res: Response): Promise<void> => 
 attendanceRouter.post('/', async (req: Request, res: Response): Promise<void> => {
   try {
     const { date, farm_id, records, expected } = req.body;
+    const canonicalDate = normalizeDate(date);
     if (!canUseFarm(req.user!, farm_id)) {
       res.status(403).json({ error: 'You do not have attendance access to this farm' });
       return;
     }
-    if (!isDate(date) || typeof farm_id !== 'string' || !farm_id || !records || typeof records !== 'object' || Array.isArray(records)) {
+    if (!canonicalDate || typeof farm_id !== 'string' || !farm_id || !records || typeof records !== 'object' || Array.isArray(records)) {
       res.status(400).json({ error: 'date, farm_id, and records map are required' });
       return;
     }
@@ -70,12 +71,12 @@ attendanceRouter.post('/', async (req: Request, res: Response): Promise<void> =>
       res.status(400).json({ error: 'Invalid attendance status' });
       return;
     }
-    const farm = await auditedMutation(async (tx) => tx.saveAttendance(date, farm_id, entries, req.user!.username, expected), (farm) => ({
+    const farm = await auditedMutation(async (tx) => tx.saveAttendance(canonicalDate, farm_id, entries, req.user!.username, expected), (farm) => ({
       action_type: 'ATTENDANCE_RECORD',
-      action_description: `Recorded attendance for ${entries.length} ${entries.length === 1 ? 'worker' : 'workers'} at '${farm.name}' on ${date}`,
+      action_description: `Recorded attendance for ${entries.length} ${entries.length === 1 ? 'worker' : 'workers'} at '${farm.name}' on ${formatDateDDMMYYYY(canonicalDate)}`,
       username: req.user!.username,
       user_id: req.user!.id,
-      details: { date, farm_id, farm_name: farm.name, count: entries.length },
+      details: { date: canonicalDate, farm_id, farm_name: farm.name, count: entries.length },
       req,
     }));
     if (!farm) {
@@ -93,12 +94,13 @@ attendanceRouter.post('/', async (req: Request, res: Response): Promise<void> =>
 attendanceRouter.delete('/', requireAdmin, async (req: Request, res: Response): Promise<void> => {
   try {
     const { date, farm_id } = req.query;
-    if (!isDate(date)) {
+    const canonicalDate = normalizeDate(date);
+    if (!canonicalDate) {
       res.status(400).json({ error: 'A valid date query parameter is required' });
       return;
     }
 
-    const where: any = { date: String(date) };
+    const where: any = { date: canonicalDate };
     if (farm_id) {
       where.farm_id = String(farm_id);
     }
@@ -107,14 +109,14 @@ attendanceRouter.delete('/', requireAdmin, async (req: Request, res: Response): 
       const records = await tx.attendanceRecord.findMany({ where });
       const hourly = records.filter((record) => record.status.startsWith('H:') && hoursFromStatus(record.status) > 0);
       const workers = await tx.worker.findByIds(hourly.map((record) => record.worker_id));
-      for (const record of hourly) await tx.workerChange.create({ data: { worker_id: record.worker_id, worker_name: workers.get(record.worker_id)?.name || record.worker_id, kind: 'HOURS_DELETE', effective_from: record.date, created_at: Date.now(), username: req.user!.username, farm_id: record.farm_id, before: String(hoursFromStatus(record.status)), after: 'Deleted', description: `${workers.get(record.worker_id)?.name || record.worker_id}: ${hoursFromStatus(record.status)} hours on ${record.date} deleted with attendance` } });
+      for (const record of hourly) await tx.workerChange.create({ data: { worker_id: record.worker_id, worker_name: workers.get(record.worker_id)?.name || record.worker_id, kind: 'HOURS_DELETE', effective_from: record.date, created_at: Date.now(), username: req.user!.username, farm_id: record.farm_id, before: String(hoursFromStatus(record.status)), after: 'Deleted', description: `${workers.get(record.worker_id)?.name || record.worker_id}: ${hoursFromStatus(record.status)} hours on ${formatDateDDMMYYYY(record.date)} deleted with attendance` } });
       return tx.attendanceRecord.remove(records);
     }, (count) => ({
       action_type: 'ATTENDANCE_DELETE',
-      action_description: `Deleted ${count.count} attendance records for date ${date}${farm_id ? ` at farm ${farm_id}` : ''}`,
+      action_description: `Deleted ${count.count} attendance records for date ${formatDateDDMMYYYY(canonicalDate)}${farm_id ? ` at farm ${farm_id}` : ''}`,
       username: req.user!.username,
       user_id: req.user!.id,
-      details: { date, farm_id, deleted_count: count.count },
+      details: { date: canonicalDate, farm_id, deleted_count: count.count },
       req,
     }));
 

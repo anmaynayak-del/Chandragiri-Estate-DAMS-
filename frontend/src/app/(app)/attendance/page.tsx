@@ -6,8 +6,9 @@ import { useAuth } from '../../../context/AuthContext';
 import { api } from '../../../lib/api';
 import { Farm, Worker } from '../../../types';
 import Modal from '../../../components/Modal';
+import DateInput from '../../../components/DateInput';
 import { downloadEstateReport } from '../../../lib/lazyExports';
-import { localDateString } from '../../../lib/dates';
+import { formatDateDDMMYYYY, localDateString } from '../../../lib/dates';
 import { rateAt, hoursFromStatus, validHoursStatus } from '../../../lib/wages';
 import { AttendanceAutosave } from '../../../lib/attendanceAutosave';
 
@@ -164,8 +165,8 @@ export default function AttendancePage() {
             Date
           </label>
           <div className="relative">
-            <input
-              type="date"
+            <DateInput
+              aria-label="Attendance date"
               value={date}
               disabled={saving || clearing}
               onChange={(e) => { if (!dirty || window.confirm('Discard unsaved attendance changes?')) setDate(e.target.value); }}
@@ -261,7 +262,7 @@ export default function AttendancePage() {
         <div className="space-y-4">
           <p className="text-sm text-[#3E452B] leading-relaxed">
             Download an Excel backup, then delete attendance for{' '}
-            <strong className="text-[#242817]">{date}</strong> at{' '}
+            <strong className="text-[#242817]">{formatDateDDMMYYYY(date)}</strong> at{' '}
             <strong className="text-[#242817]">{farms.find((farm) => farm.id === selectedFarmId)?.name}</strong> from the database?
           </p>
           <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-800">

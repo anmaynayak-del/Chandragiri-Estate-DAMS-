@@ -2,7 +2,7 @@ import { Router, Request, Response } from 'express';
 import { db } from '../db/estate';
 import { requireAuth } from '../middleware/auth';
 import { requireAdmin } from '../middleware/admin';
-import { isDate } from '../services/dates';
+import { normalizeDate } from '../services/dates';
 
 export const logsRouter = Router();
 
@@ -12,8 +12,10 @@ logsRouter.use(requireAuth, requireAdmin);
 logsRouter.get('/', async (req: Request, res: Response): Promise<void> => {
   try {
     const { username, action_type, start_date, end_date, limit, offset } = req.query;
-    if ((start_date !== undefined && !isDate(start_date)) || (end_date !== undefined && !isDate(end_date)) ||
-        (typeof start_date === 'string' && typeof end_date === 'string' && start_date > end_date)) {
+    const start = start_date !== undefined ? normalizeDate(start_date) : undefined;
+    const end = end_date !== undefined ? normalizeDate(end_date) : undefined;
+    if ((start_date !== undefined && !start) || (end_date !== undefined && !end) ||
+        (start && end && start > end)) {
       res.status(400).json({ error: 'Choose a valid audit date range' }); return;
     }
 
@@ -27,13 +29,13 @@ logsRouter.get('/', async (req: Request, res: Response): Promise<void> => {
       where.action_type = String(action_type);
     }
 
-    if (start_date || end_date) {
+    if (start || end) {
       where.created_at = {};
-      if (start_date) {
-        where.created_at.gte = Date.parse(`${start_date}T00:00:00+05:30`);
+      if (start) {
+        where.created_at.gte = Date.parse(`${start}T00:00:00+05:30`);
       }
-      if (end_date) {
-        where.created_at.lt = Date.parse(`${end_date}T00:00:00+05:30`) + 86400000;
+      if (end) {
+        where.created_at.lt = Date.parse(`${end}T00:00:00+05:30`) + 86400000;
       }
     }
 

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import { createRequire } from 'node:module';
+import { formatDateTimeDDMMYYYY } from '../../frontend/src/lib/dates.ts';
 
 const require = createRequire(new URL('../../frontend/package.json', import.meta.url));
 const ts = require('typescript');
@@ -110,10 +111,12 @@ const bell = host('../../frontend/src/components/NotificationBell.tsx', {
     markNotificationsRead: async () => { readCalls++; rows = rows.map(row => ({ ...row, read_at: Date.now() })); unread = 0; },
   } },
   './Modal': { __esModule: true, default: Modal }, './PageLink': { __esModule: true, default: Link },
+  '../lib/dates': { formatDateTimeDDMMYYYY },
 });
 await bell.settle();
 bell.find(node => node.props?.['aria-label'] === 'Notifications, 1 unread').props.onClick(); await bell.settle();
 assert.equal(bell.find(node => node.type === Modal).props.isOpen, true);
+assert.match(bell.text(bell.find(node => node.type === 'li')), /\d{2}-\d{2}-\d{4}/);
 await bell.button('Mark as read').props.onClick(); await bell.settle();
 assert.equal(readCalls, 1); bell.find(node => node.props?.['aria-label'] === 'Notifications');
 inboxFails = true; bell.find(node => node.props?.['aria-label'] === 'Notifications').props.onClick(); await bell.settle();
